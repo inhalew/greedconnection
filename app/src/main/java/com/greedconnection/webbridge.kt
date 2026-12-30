@@ -163,6 +163,63 @@ video::-webkit-media-controls,video::-webkit-media-controls-enclosure,video::-we
 (function(){
 var b=window.greednative;
 var cfg={aspect:"$aspect",scale:$scale,res:$resfactor,mem:$memsaver,gestures:$gestures};
+var audioctxs=[];
+function wrapctx(name){
+var Orig=window[name];
+if(!Orig||Orig.greedwrapped)return;
+var Wrapped=function(){
+var c=Reflect.construct(Orig,arguments);
+audioctxs.push(c);
+return c;
+};
+Wrapped.prototype=Orig.prototype;
+Wrapped.greedwrapped=true;
+window[name]=Wrapped;
+}
+wrapctx("AudioContext");
+wrapctx("webkitAudioContext");
+window.greedpauseaudio=function(pause){
+try{
+for(var i=0;i<audioctxs.length;i++){
+var c=audioctxs[i];
+if(!c||c.state==="closed")continue;
+if(pause)c.suspend();else c.resume();
+}
+if(window.Howler&&window.Howler.ctx&&window.Howler.ctx.state!=="closed"){
+if(pause)window.Howler.ctx.suspend();else window.Howler.ctx.resume();
+}
+var els=document.querySelectorAll("audio,video");
+for(var j=0;j<els.length;j++){
+if(pause){els[j].greedwasplaying=!els[j].paused;els[j].pause();}
+else if(els[j].greedwasplaying){els[j].play();}
+}
+}catch(e){}
+};
+window.greedstopaudio=function(){
+try{
+if(window.Howler){
+if(window.Howler.stop)window.Howler.stop();
+if(window.Howler.unload)window.Howler.unload();
+if(window.Howler.ctx&&window.Howler.ctx.state!=="closed")window.Howler.ctx.close();
+}
+}catch(e){}
+try{
+for(var i=0;i<audioctxs.length;i++){
+var c=audioctxs[i];
+if(c&&c.state!=="closed")c.close();
+}
+audioctxs=[];
+}catch(e){}
+try{
+var els=document.querySelectorAll("audio,video");
+for(var j=0;j<els.length;j++){
+els[j].pause();
+els[j].muted=true;
+els[j].removeAttribute("src");
+els[j].load();
+}
+}catch(e){}
+};
 function torel(p){
 var s=String(p||"").replace(/\\/g,"/");
 if(s.indexOf("/asar/")===0)s=s.slice(6);

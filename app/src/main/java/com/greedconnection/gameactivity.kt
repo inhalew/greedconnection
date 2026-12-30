@@ -48,6 +48,7 @@ class GameActivity : ComponentActivity() {
     private val blankposter = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     private var playingactive = false
     private var usecutout = true
+    private var audiostopped = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -292,16 +293,40 @@ class GameActivity : ComponentActivity() {
         }
     }
 
+    private fun stopaudio() {
+        if (audiostopped) return
+        audiostopped = true
+        webview?.let { wv ->
+            wv.evaluateJavascript("window.greedstopaudio&&window.greedstopaudio()", null)
+            wv.onPause()
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+        }
+    }
+
+    override fun finish() {
+        stopaudio()
+        super.finish()
+    }
+
     override fun onPause() {
         super.onPause()
-        webview?.onPause()
+        if (isFinishing) {
+            stopaudio()
+        } else {
+            webview?.evaluateJavascript("window.greedpauseaudio&&window.greedpauseaudio(true)", null)
+            webview?.onPause()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         applyimmersive()
-        webview?.resumeTimers()
-        webview?.onResume()
+        if (!audiostopped) {
+            webview?.resumeTimers()
+            webview?.onResume()
+            webview?.evaluateJavascript("window.greedpauseaudio&&window.greedpauseaudio(false)", null)
+        }
     }
 
     override fun onDestroy() {
@@ -313,10 +338,9 @@ class GameActivity : ComponentActivity() {
             app.steam.setplaying(false)
             app.steam.synccloudup(gamefiles.savedir(applicationContext), immediate = true)
         }
+        stopaudio()
         webview?.let { wv ->
             rootcontainer?.removeView(wv)
-            wv.stopLoading()
-            wv.loadUrl("about:blank")
             wv.clearHistory()
             wv.removeJavascriptInterface("greednative")
             wv.removeAllViews()
