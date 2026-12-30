@@ -323,10 +323,129 @@ for(var i=0;i<Math.min(3,queue.length);i++)slots.push(next());
 return Promise.all(slots);
 };
 }
+if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag&&!window.TYRANO.kag.ftag.master_tag.greedblend){
+var mt=window.TYRANO.kag.ftag.master_tag;
+mt.greedblend=true;
+var lm=mt.layermode;
+if(lm&&lm.start){
+lm.start=function(pm){
+this.kag.ftag.hideNextImg();
+var that=this;
+var el=${'$'}("<div class='layer_blend_mode blendlayer' style='display:none;position:absolute;width:100%;height:100%'></div>").css("z-index",pm.zindex);
+if(pm.name)el.addClass("layer_blend_"+pm.name);
+if(pm.color&&!pm.graphic)el.css("background-color",${'$'}.convertColor(pm.color));
+if(pm.opacity)el.css("opacity",${'$'}.convertOpacity(pm.opacity));
+var folder=pm.folder||"image";
+var url="";
+if(pm.graphic){
+url="./data/"+folder+"/"+pm.graphic;
+el.css("background-image","url("+url+")");
+}
+el.css("mix-blend-mode",pm.mode);
+if(!pm.graphic&&(parseInt(pm.time)||0)<=50)el.attr("data-greedflash","1");
+this.kag.layer.getLayer("fix").append(el);
+var dur=that.kag.stat.is_skip?0:(parseInt(pm.time)||0);
+function show(){
+if(el.attr("data-greedfreed")==="1"||!el.parent().length){
+el.remove();
+if(pm.wait==="true")that.kag.ftag.nextOrder();
+return;
+}
+if(dur<=0){
+el.stop(true,false).show();
+if(pm.wait==="true")that.kag.ftag.nextOrder();
+}else{
+el.stop(true,false).fadeIn(dur,function(){
+if(el.attr("data-greedfreed")==="1")el.remove();
+if(pm.wait==="true")that.kag.ftag.nextOrder();
+});
+}
+}
+if(pm.graphic){this.kag.preload(url,show);}else{show();}
+if(pm.wait==="false")this.kag.ftag.nextOrder();
+};
+}
+var flm=mt.free_layermode;
+if(flm&&flm.start){
+flm.start=function(pm){
+this.kag.ftag.hideNextImg();
+var that=this;
+var list=pm.name?${'$'}(".layer_blend_"+pm.name):${'$'}(".blendlayer");
+var cnt=list.length;
+var n=0;
+if(cnt>0){
+var dur=that.kag.stat.is_skip?0:(parseInt(pm.time)||0);
+list.each(function(){
+var obj=${'$'}(this);
+obj.attr("data-greedfreed","1");
+var done=false;
+function kill(){
+if(done)return;
+done=true;
+obj.stop(true,false).remove();
+n++;
+if(pm.wait==="true"&&cnt===n)that.kag.ftag.nextOrder();
+}
+if(dur<=0||!obj.is(":visible")){
+kill();
+}else{
+obj.stop(true,false).fadeOut(dur,kill);
+setTimeout(kill,dur+120);
+}
+});
+if(pm.wait==="false")this.kag.ftag.nextOrder();
+}else{
+this.kag.ftag.nextOrder();
+}
+};
+}
+var lmm=mt.layermode_movie;
+if(lmm&&lmm.start){
+var origlmm=lmm.start;
+lmm.start=function(pm){
+var res=origlmm.call(this,pm);
+var v=this.kag.layer.getLayer("fix").find("video.blendvideo").last().get(0);
+if(v&&!v.greederr){
+v.greederr=true;
+v.addEventListener("error",function(){
+${'$'}(v).remove();
+if(pm.wait==="true")window.TYRANO.kag.ftag.nextOrder();
+});
+}
+return res;
+};
+}
+var kl=window.TYRANO.kag.layer;
+if(kl&&kl.getLayerHtml&&!kl.greedlayerhook){
+kl.greedlayerhook=true;
+var origget=kl.getLayerHtml;
+kl.getLayerHtml=function(){
+${'$'}(".blendlayer[data-greedfreed='1'],.blendlayer[data-greedflash='1']").stop(true,false).remove();
+return origget.apply(this,arguments);
+};
+if(kl.setLayerHtml){
+var origset=kl.setLayerHtml;
+kl.setLayerHtml=function(){
+var res=origset.apply(this,arguments);
+${'$'}(".blendlayer").each(function(){
+var el=${'$'}(this);
+var bg=el.css("background-image");
+var col=el.css("background-color");
+if(el.attr("data-greedfreed")==="1"||el.attr("data-greedflash")==="1"||((!bg||bg==="none")&&(col==="rgb(189, 250, 255)"||col==="rgb(255, 250, 112)"||col==="rgb(56, 255, 225)"))){
+el.remove();
+}
+});
+return res;
+};
+}
+}
+}
 }
 var hooktimer=setInterval(function(){
 hookengine();
-if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked){
+var blendok=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag&&window.TYRANO.kag.ftag.master_tag.greedblend;
+var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked);
+if(blendok&&apngok){
 clearInterval(hooktimer);
 }
 },150);
