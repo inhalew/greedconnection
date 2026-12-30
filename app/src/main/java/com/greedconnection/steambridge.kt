@@ -97,6 +97,7 @@ data class steamstate(
     val achtotal: Int = 0,
     val achievements: List<achievemententry> = emptyList(),
     val cloudfiles: Int? = null,
+    val installeddepot: Int = 0,
     val latestmanifest: Long = 0L,
     val updateavailable: Boolean = false,
     val qrurl: String? = null,
@@ -152,7 +153,18 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
 
     fun restore(lang: applang) {
         currentlang = lang
-        val saved = storage.loadsession() ?: return
+        var instdepot = storage.loadinstalleddepot()
+        if (instdepot == 0 && gamefiles.isinstalled(appctx)) {
+            instdepot = defaultdepotid
+            storage.saveinstalleddepot(instdepot)
+        }
+        val targetdepot = storage.loadsettings().gamelang.depotid
+        val langmismatch = gamefiles.isinstalled(appctx) && instdepot > 0 && instdepot != targetdepot
+        val saved = storage.loadsession()
+        if (saved == null) {
+            mutablestate.update { it.copy(installeddepot = instdepot, updateavailable = langmismatch) }
+            return
+        }
         mutablestate.update {
             it.copy(
                 signedin = true,
@@ -164,10 +176,36 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 playtimemins = saved.playtimemins,
                 achdone = saved.achdone,
                 achtotal = saved.achtotal,
-                cloudfiles = saved.cloudfiles
+                cloudfiles = saved.cloudfiles,
+                installeddepot = instdepot,
+                updateavailable = langmismatch
             )
         }
         reconnect()
+    }
+
+    fun ongamelangchanged() {
+        var instdepot = storage.loadinstalleddepot()
+        if (instdepot == 0 && gamefiles.isinstalled(appctx)) {
+            instdepot = defaultdepotid
+            storage.saveinstalleddepot(instdepot)
+        }
+        val targetdepot = storage.loadsettings().gamelang.depotid
+        val installed = gamefiles.isinstalled(appctx)
+        val langmismatch = installed && instdepot > 0 && instdepot != targetdepot
+        mutablestate.update {
+            it.copy(
+                installeddepot = instdepot,
+                updateavailable = langmismatch
+            )
+        }
+        if (installed && !langmismatch && mutablestate.value.connection == connstate.connected) {
+            scope.launch { checklatestmanifest() }
+        }
+    }
+
+    fun markuninstalled() {
+        mutablestate.update { it.copy(installeddepot = 0, updateavailable = false) }
     }
 
     fun clearerror() {
@@ -883,6 +921,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     private suspend fun checklatestmanifest() {
         val steam = client ?: return
         val apps = steam.getHandler(SteamApps::class.java) ?: return
+        val targetlang = storage.loadsettings().gamelang
         runCatching {
             val tokens = withTimeout(10000) { apps.picsGetAccessTokens(targetappid, null).await() }
             val token = tokens.appTokens[targetappid] ?: 0L
@@ -893,33 +932,65 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             for (cb in info.results) {
                 val appinfo = cb.apps[targetappid] ?: continue
                 val depots = appinfo.keyValues["depots"]
-                latest = depots[defaultdepotid.toString()]["manifests"]["public"]["gid"].value?.toLongOrNull() ?: 0L
+                latest = depots[targetlang.depotid.toString()]["manifests"]["public"]["gid"].value?.toLongOrNull() ?: 0L
                 if (latest == 0L) {
                     for (child in depots.children) {
-                        val gid = child["manifests"]["public"]["gid"].value?.toLongOrNull()
-                        if (gid != null) {
-                            latest = gid
-                            break
+                        val cfg = child["config"]
+                        val dlang = cfg["language"].value
+                        val os = cfg["oslist"].value
+                        if (dlang.equals(targetlang.steamlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
+                            val gid = child["manifests"]["public"]["gid"].value?.toLongOrNull()
+                            if (gid != null) {
+                                latest = gid
+                                break
+                            }
                         }
                     }
                 }
                 if (latest > 0L) break
             }
+            val isinst = gamefiles.isinstalled(appctx)
+            var instdepot = storage.loadinstalleddepot()
+            if (instdepot == 0 && isinst) {
+                instdepot = defaultdepotid
+                storage.saveinstalleddepot(instdepot)
+            }
+            val langmismatch = isinst && instdepot > 0 && instdepot != targetlang.depotid
             if (latest > 0L) {
                 var installed = storage.loadinstalledmanifest()
-                if (installed == 0L && gamefiles.isinstalled(appctx)) {
+                if (installed == 0L && isinst && !langmismatch) {
                     storage.saveinstalledmanifest(latest)
                     installed = latest
                 }
-                val hasupdate = gamefiles.isinstalled(appctx) && installed > 0L && installed != latest
-                mutablestate.update { it.copy(latestmanifest = latest, updateavailable = hasupdate) }
+                val hasupdate = langmismatch || (isinst && installed > 0L && installed != latest)
+                mutablestate.update {
+                    it.copy(
+                        installeddepot = instdepot,
+                        latestmanifest = latest,
+                        updateavailable = hasupdate
+                    )
+                }
+            } else {
+                mutablestate.update {
+                    it.copy(
+                        installeddepot = instdepot,
+                        updateavailable = langmismatch
+                    )
+                }
             }
         }
     }
 
-    fun markmanifestinstalled(gid: Long) {
+    fun markmanifestinstalled(depotid: Int, gid: Long) {
+        storage.saveinstalleddepot(depotid)
         storage.saveinstalledmanifest(gid)
-        mutablestate.update { it.copy(latestmanifest = gid, updateavailable = false) }
+        mutablestate.update {
+            it.copy(
+                installeddepot = depotid,
+                latestmanifest = gid,
+                updateavailable = false
+            )
+        }
     }
 
     private suspend fun checkpicsownership(): Boolean? {

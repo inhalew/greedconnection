@@ -117,6 +117,11 @@ private fun appmain(
                     download = download,
                     notifsgranted = notifsgranted,
                     onopenlang = { langmenuopen = !langmenuopen },
+                    onchangegamelang = { picked ->
+                        storage.savegamelang(picked)
+                        settings = settings.copy(gamelang = picked)
+                        bridge.ongamelangchanged()
+                    },
                     onchangetheme = { picked ->
                         storage.savetheme(picked)
                         settings = settings.copy(theme = picked)

@@ -34,6 +34,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class GameActivity : ComponentActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -95,8 +96,12 @@ class GameActivity : ComponentActivity() {
         scope.launch {
             val savedir = gamefiles.savedir(applicationContext)
             val reader = withContext(Dispatchers.IO) {
-                app.steam.syncclouddown(savedir)
+                withTimeoutOrNull(6000L) { app.steam.syncclouddown(savedir) }
                 runCatching { asarreader(gamefiles.asarfile(applicationContext)) }.getOrNull()
+            }
+            if (isFinishing || isDestroyed) {
+                reader?.close()
+                return@launch
             }
             if (reader == null) {
                 Toast.makeText(this@GameActivity, "Game archive corrupted", Toast.LENGTH_SHORT).show()
@@ -239,6 +244,8 @@ class GameActivity : ComponentActivity() {
 
         webview = wv
         root.addView(wv, 0)
+        wv.resumeTimers()
+        wv.onResume()
         wv.loadUrl("http://127.0.0.1:${srv.port}/index.html")
     }
 
@@ -288,7 +295,6 @@ class GameActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         webview?.onPause()
-        webview?.pauseTimers()
     }
 
     override fun onResume() {

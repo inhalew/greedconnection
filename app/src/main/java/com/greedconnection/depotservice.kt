@@ -182,7 +182,10 @@ object downloadhub {
     fun uninstall(context: Context) {
         cancel(context)
         gamefiles.uninstall(context)
-        (context.applicationContext as? App)?.storage?.saveinstalledmanifest(0L)
+        val app = context.applicationContext as? App
+        app?.storage?.saveinstalledmanifest(0L)
+        app?.storage?.saveinstalleddepot(0)
+        app?.steam?.markuninstalled()
         mutablestate.value = downloadstate(phase = dlphase.notinstalled)
     }
 }
@@ -215,7 +218,18 @@ class depotservice : Service() {
                 workerjob = null
                 gamefiles.partfile(this).delete()
                 gamefiles.statefile(this).delete()
-                downloadhub.update { downloadstate(phase = dlphase.notinstalled) }
+                val existing = gamefiles.asarfile(this)
+                if (gamefiles.isinstalled(this)) {
+                    downloadhub.update {
+                        downloadstate(
+                            phase = dlphase.installed,
+                            bytesdone = existing.length(),
+                            bytestotal = existing.length()
+                        )
+                    }
+                } else {
+                    downloadhub.update { downloadstate(phase = dlphase.notinstalled) }
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -341,7 +355,8 @@ class depotservice : Service() {
             val content = steam.getHandler(SteamContent::class.java)
                 ?: throw IllegalStateException("SteamContent unavailable")
 
-            val (depotid, manifestgid) = resolvemanifest(apps)
+            val targetlang = app.storage.loadsettings().gamelang
+            val (depotid, manifestgid) = resolvemanifest(apps, targetlang)
             val keycb = withTimeout(15000) { apps.getDepotDecryptionKey(depotid, targetappid).await() }
             if (keycb.result != EResult.OK || keycb.depotKey.isEmpty()) {
                 throw IllegalStateException("Depot key failed: ${keycb.result}")
@@ -381,7 +396,16 @@ class depotservice : Service() {
             val stfile = gamefiles.statefile(this)
             val completed = loadbitset(stfile, manifestgid, chunks.size)
 
+            if (completed.isEmpty && part.exists()) {
+                part.delete()
+            }
+
             if (completed.isEmpty && existing.exists() && oldmanifestfile.exists()) {
+                val freebefore = part.parentFile?.usableSpace ?: Long.MAX_VALUE
+                if (freebefore < totalsize + 128L * 1024L * 1024L) {
+                    throw IllegalStateException("Not enough storage (${formatgb(freebefore)} GB free)")
+                }
+                notifyprogress("Reusing unchanged game files...", 0, true, force = true)
                 applydelta(existing, oldmanifestfile, part, chunks, completed)
             }
 
@@ -519,7 +543,7 @@ class depotservice : Service() {
             runCatching {
                 gamefiles.manifestfile(this).outputStream().use { manifest.serialize(it) }
             }
-            app.steam.markmanifestinstalled(manifestgid)
+            app.steam.markmanifestinstalled(depotid, manifestgid)
 
             downloadhub.update {
                 downloadstate(
@@ -603,7 +627,7 @@ class depotservice : Service() {
         throw lasterr ?: IllegalStateException("Chunk download failed")
     }
 
-    private suspend fun resolvemanifest(apps: SteamApps): Pair<Int, Long> {
+    private suspend fun resolvemanifest(apps: SteamApps, targetlang: gamelang): Pair<Int, Long> {
         val tokens = withTimeout(12000) { apps.picsGetAccessTokens(targetappid, null).await() }
         val token = tokens.appTokens[targetappid] ?: 0L
         val info = withTimeout(15000) {
@@ -612,6 +636,18 @@ class depotservice : Service() {
         for (cb in info.results) {
             val appinfo = cb.apps[targetappid] ?: continue
             val depots = appinfo.keyValues["depots"]
+            val byid = depots[targetlang.depotid.toString()]["manifests"]["public"]["gid"].value?.toLongOrNull()
+            if (byid != null) return targetlang.depotid to byid
+            for (child in depots.children) {
+                val id = child.name?.toIntOrNull() ?: continue
+                val cfg = child["config"]
+                val dlang = cfg["language"].value
+                val os = cfg["oslist"].value
+                if (dlang.equals(targetlang.steamlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
+                    val gid = child["manifests"]["public"]["gid"].value?.toLongOrNull() ?: continue
+                    return id to gid
+                }
+            }
             val preferred = depots[defaultdepotid.toString()]["manifests"]["public"]["gid"].value?.toLongOrNull()
             if (preferred != null) return defaultdepotid to preferred
             for (child in depots.children) {
