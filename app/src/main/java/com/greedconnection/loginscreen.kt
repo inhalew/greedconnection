@@ -1,0 +1,436 @@
+package com.greedconnection
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun loginscreen(
+    lang: applang,
+    text: uitext,
+    steam: steamstate,
+    onopenlang: () -> Unit,
+    onclearerror: () -> Unit,
+    onsignin: (String, String) -> Unit,
+    onstartqr: () -> Unit,
+    onstopqr: () -> Unit,
+    onsubmitcode: (String) -> Unit,
+    onusecode: () -> Unit,
+    oncancelguard: () -> Unit
+) {
+    var mode by remember { mutableIntStateOf(0) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showpassword by remember { mutableStateOf(false) }
+
+    LaunchedEffect(mode) {
+        onclearerror()
+        if (mode == 1) onstartqr() else onstopqr()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onstopqr() }
+    }
+
+    val errormsg = errortext(steam.errorkind, steam.errorraw, text)
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background
+    ) { innerpadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerpadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+            ) {
+                Text(
+                    text = "Greed Connection",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                langbutton(current = lang, onclick = onopenlang)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Surface(
+                shape = RoundedCornerShape(cardradius),
+                border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.gamehero),
+                    contentDescription = "Devil Connection",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 7.2f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = text.signin,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = text.signinsub,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            segmentedtabs(
+                items = listOf(text.tabpassword, text.tabqr),
+                selected = mode,
+                onselect = { if (!steam.authbusy) mode = it }
+            )
+
+            if (errormsg != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(controlradius),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = errormsg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (mode == 0) {
+                cleanfield(
+                    value = username,
+                    onvaluechange = {
+                        username = it
+                        if (steam.errorkind != null) onclearerror()
+                    },
+                    label = text.fieldlogin,
+                    enabled = !steam.authbusy,
+                    keyboardoptions = KeyboardOptions(imeAction = ImeAction.Next)
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                cleanfield(
+                    value = password,
+                    onvaluechange = {
+                        password = it
+                        if (steam.errorkind != null) onclearerror()
+                    },
+                    label = text.fieldpassword,
+                    enabled = !steam.authbusy,
+                    visualtransformation = if (showpassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardoptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardactions = KeyboardActions(
+                        onDone = { if (!steam.authbusy) onsignin(username, password) }
+                    ),
+                    trailing = {
+                        IconButton(onClick = { showpassword = !showpassword }) {
+                            Icon(
+                                imageVector = if (showpassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = { onsignin(username, password) },
+                    enabled = !steam.authbusy,
+                    shape = RoundedCornerShape(controlradius),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    if (steam.authbusy) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(text.signingin, maxLines = 1)
+                    } else {
+                        Text(text.btnlogin, maxLines = 1)
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(cardradius),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(176.dp)
+                                .clip(RoundedCornerShape(controlradius))
+                                .background(Color.White)
+                                .padding(12.dp)
+                        ) {
+                            val qr = steam.qrurl
+                            if (qr != null) {
+                                qrview(url = qr, modifier = Modifier.fillMaxSize())
+                            } else if (steam.qrloading || steam.authbusy) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.5.dp,
+                                    color = Color(0xFF3A364E),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = if (steam.qrloading) text.qrloading else text.qrdesc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedButton(
+                            onClick = onstartqr,
+                            enabled = !steam.qrloading && !steam.authbusy,
+                            shape = RoundedCornerShape(controlradius),
+                            border = BorderStroke(outlinewidth, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                        ) {
+                            Text(text.btnrefresh, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f, fill = true))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = text.steamdirect,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    val activeguard = steam.guard
+    if (activeguard != null) {
+        guarddialog(
+            prompt = activeguard,
+            text = text,
+            onsubmit = onsubmitcode,
+            onusecode = onusecode,
+            oncancel = oncancelguard
+        )
+    }
+}
+
+@Composable
+private fun guarddialog(
+    prompt: guardprompt,
+    text: uitext,
+    onsubmit: (String) -> Unit,
+    onusecode: () -> Unit,
+    oncancel: () -> Unit
+) {
+    var code by remember(prompt) { mutableStateOf("") }
+
+    when (prompt) {
+        guardprompt.mobileconfirm -> {
+            AlertDialog(
+                onDismissRequest = oncancel,
+                shape = RoundedCornerShape(cardradius),
+                title = { Text(text.guardtitle) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = text.guardmobiledesc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LinearProgressIndicator(
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onusecode) {
+                        Text(text.guardusecode)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = oncancel) {
+                        Text(text.btncancel)
+                    }
+                }
+            )
+        }
+
+        is guardprompt.devicecode, is guardprompt.emailcode -> {
+            val iswrong = when (prompt) {
+                is guardprompt.devicecode -> prompt.wrong
+                is guardprompt.emailcode -> prompt.wrong
+                else -> false
+            }
+            val desc = when (prompt) {
+                is guardprompt.emailcode -> {
+                    if (prompt.domain.isNotBlank()) "${text.guardemaildesc} (${prompt.domain})"
+                    else text.guardemaildesc
+                }
+                else -> text.guardcodedesc
+            }
+
+            AlertDialog(
+                onDismissRequest = oncancel,
+                shape = RoundedCornerShape(cardradius),
+                title = { Text(text.guardtitle) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = desc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        cleanfield(
+                            value = code,
+                            onvaluechange = { input ->
+                                if (input.length <= 8) code = input.uppercase()
+                            },
+                            label = text.guardcodehint,
+                            iserror = iswrong,
+                            keyboardoptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardactions = KeyboardActions(
+                                onDone = { if (code.isNotBlank()) onsubmit(code) }
+                            )
+                        )
+                        if (iswrong) {
+                            Text(
+                                text = text.guardwrongcode,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onsubmit(code) },
+                        enabled = code.trim().length >= 5,
+                        shape = RoundedCornerShape(controlradius)
+                    ) {
+                        Text(text.btnconfirm)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = oncancel) {
+                        Text(text.btncancel)
+                    }
+                }
+            )
+        }
+    }
+}
