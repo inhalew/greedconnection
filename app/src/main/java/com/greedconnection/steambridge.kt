@@ -146,6 +146,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     fun setlang(lang: applang) {
         val changed = currentlang != lang
         currentlang = lang
+        ongamelangchanged()
         if (changed && mutablestate.value.signedin && mutablestate.value.connection == connstate.connected) {
             refreshdata()
         }
@@ -158,7 +159,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             instdepot = defaultdepotid
             storage.saveinstalleddepot(instdepot)
         }
-        val targetdepot = storage.loadsettings().gamelang.depotid
+        val targetdepot = lang.depotid
         val langmismatch = gamefiles.isinstalled(appctx) && instdepot > 0 && instdepot != targetdepot
         val saved = storage.loadsession()
         if (saved == null) {
@@ -190,7 +191,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             instdepot = defaultdepotid
             storage.saveinstalleddepot(instdepot)
         }
-        val targetdepot = storage.loadsettings().gamelang.depotid
+        val targetdepot = currentlang.depotid
         val installed = gamefiles.isinstalled(appctx)
         val langmismatch = installed && instdepot > 0 && instdepot != targetdepot
         mutablestate.update {
@@ -921,7 +922,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     private suspend fun checklatestmanifest() {
         val steam = client ?: return
         val apps = steam.getHandler(SteamApps::class.java) ?: return
-        val targetlang = storage.loadsettings().gamelang
+        val targetlang = storage.loadsettings().lang
         runCatching {
             val tokens = withTimeout(10000) { apps.picsGetAccessTokens(targetappid, null).await() }
             val token = tokens.appTokens[targetappid] ?: 0L
@@ -938,7 +939,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                         val cfg = child["config"]
                         val dlang = cfg["language"].value
                         val os = cfg["oslist"].value
-                        if (dlang.equals(targetlang.steamlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
+                        if (dlang.equals(targetlang.depotlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
                             val gid = child["manifests"]["public"]["gid"].value?.toLongOrNull()
                             if (gid != null) {
                                 latest = gid

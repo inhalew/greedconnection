@@ -87,7 +87,6 @@ fun launcherscreen(
     download: downloadstate,
     notifsgranted: Boolean,
     onopenlang: () -> Unit,
-    onchangegamelang: (gamelang) -> Unit,
     onchangetheme: (themepref) -> Unit,
     onchangeaspect: (aspectmode) -> Unit,
     onchangeres: (resmode) -> Unit,
@@ -285,13 +284,7 @@ fun launcherscreen(
                 accountname = displayname,
                 steamid = steam.steamid,
                 installed = download.phase == dlphase.installed,
-                installeddepot = steam.installeddepot,
                 notifsgranted = notifsgranted,
-                onchangegamelang = onchangegamelang,
-                onapplylang = {
-                    showsettings = false
-                    oninstall()
-                },
                 onchangetheme = onchangetheme,
                 onchangeaspect = onchangeaspect,
                 onchangeres = onchangeres,
@@ -432,7 +425,7 @@ private fun actionblock(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "${settings.gamelang.fullname} · ${text.bginstallnote}",
+                text = "${settings.lang.gamelabel} · ${text.bginstallnote}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -590,8 +583,8 @@ private fun actionblock(
         }
 
         dlphase.installed -> {
-            val langmismatch = steam.installeddepot > 0 && steam.installeddepot != settings.gamelang.depotid
-            val instlang = gamelang.bydepot(steam.installeddepot)?.fullname ?: settings.gamelang.fullname
+            val langmismatch = steam.installeddepot > 0 && steam.installeddepot != settings.lang.depotid
+            val instlang = applang.bydepot(steam.installeddepot)?.gamelabel ?: settings.lang.gamelabel
             if (steam.updateavailable || langmismatch) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -723,10 +716,7 @@ private fun settingssheet(
     accountname: String,
     steamid: Long,
     installed: Boolean,
-    installeddepot: Int,
     notifsgranted: Boolean,
-    onchangegamelang: (gamelang) -> Unit,
-    onapplylang: () -> Unit,
     onchangetheme: (themepref) -> Unit,
     onchangeaspect: (aspectmode) -> Unit,
     onchangeres: (resmode) -> Unit,
@@ -765,9 +755,6 @@ private fun settingssheet(
         orientmode.landscape -> 1
         orientmode.portrait -> 2
     }
-    val gamelangs = gamelang.entries
-    val gamelangindex = gamelangs.indexOf(settings.gamelang).coerceAtLeast(0)
-    val langmismatch = installed && installeddepot > 0 && settings.gamelang.depotid != installeddepot
 
     Column(
         modifier = Modifier
@@ -790,65 +777,6 @@ private fun settingssheet(
         )
 
         Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-        ) {
-            Text(
-                text = text.gamelanglabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = settings.gamelang.fullname,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        segmentedtabs(
-            items = gamelangs.map { it.shortlabel },
-            selected = gamelangindex,
-            onselect = { idx -> onchangegamelang(gamelangs[idx]) },
-            modifier = Modifier.padding(horizontal = 20.dp)
-        )
-
-        if (langmismatch) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = text.gamelangnote,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            FilledTonalButton(
-                onClick = onapplylang,
-                shape = RoundedCornerShape(controlradius),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .height(42.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(text.btnswitchlang, maxLines = 1)
-            }
-        }
-
-        HorizontalDivider(
-            thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-        )
 
         Text(
             text = text.secdisplay,

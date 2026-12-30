@@ -34,26 +34,8 @@ enum class orientmode(val key: String) {
     portrait("portrait")
 }
 
-enum class gamelang(
-    val key: String,
-    val depotid: Int,
-    val steamlang: String,
-    val shortlabel: String,
-    val fullname: String
-) {
-    en("en", 3054824, "english", "EN", "English"),
-    ja("ja", 3054822, "japanese", "日本語", "日本語"),
-    zhs("zhs", 3054826, "schinese", "简体", "简体中文"),
-    zht("zht", 3054828, "tchinese", "繁體", "繁體中文");
-
-    companion object {
-        fun bydepot(id: Int): gamelang? = entries.firstOrNull { it.depotid == id }
-    }
-}
-
 data class usersettings(
     val lang: applang,
-    val gamelang: gamelang,
     val theme: themepref,
     val notifsenabled: Boolean,
     val wifionly: Boolean,
@@ -90,8 +72,6 @@ class appstorage(context: Context) {
     fun loadsettings(): usersettings {
         val rawlang = prefs.getString("lang", null)
         val lang = applang.entries.firstOrNull { it.name == rawlang } ?: detectlang()
-        val rawgamelang = prefs.getString("gamelang", null)
-        val glang = gamelang.entries.firstOrNull { it.key == rawgamelang } ?: gamelang.en
         val rawtheme = prefs.getString("theme", null)
         val theme = themepref.entries.firstOrNull { it.key == rawtheme } ?: themepref.system
         val rawaspect = prefs.getString("aspect", null)
@@ -103,7 +83,6 @@ class appstorage(context: Context) {
         val scale = prefs.getInt("scalepercent", 100).coerceIn(75, 115)
         return usersettings(
             lang = lang,
-            gamelang = glang,
             theme = theme,
             notifsenabled = prefs.getBoolean("notifsenabled", true),
             wifionly = prefs.getBoolean("wifionly", false),
@@ -121,10 +100,6 @@ class appstorage(context: Context) {
 
     fun savelang(lang: applang) {
         prefs.edit().putString("lang", lang.name).apply()
-    }
-
-    fun savegamelang(lang: gamelang) {
-        prefs.edit().putString("gamelang", lang.key).apply()
     }
 
     fun savetheme(theme: themepref) {

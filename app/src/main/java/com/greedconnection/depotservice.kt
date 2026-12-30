@@ -355,7 +355,7 @@ class depotservice : Service() {
             val content = steam.getHandler(SteamContent::class.java)
                 ?: throw IllegalStateException("SteamContent unavailable")
 
-            val targetlang = app.storage.loadsettings().gamelang
+            val targetlang = app.storage.loadsettings().lang
             val (depotid, manifestgid) = resolvemanifest(apps, targetlang)
             val keycb = withTimeout(15000) { apps.getDepotDecryptionKey(depotid, targetappid).await() }
             if (keycb.result != EResult.OK || keycb.depotKey.isEmpty()) {
@@ -627,7 +627,7 @@ class depotservice : Service() {
         throw lasterr ?: IllegalStateException("Chunk download failed")
     }
 
-    private suspend fun resolvemanifest(apps: SteamApps, targetlang: gamelang): Pair<Int, Long> {
+    private suspend fun resolvemanifest(apps: SteamApps, targetlang: applang): Pair<Int, Long> {
         val tokens = withTimeout(12000) { apps.picsGetAccessTokens(targetappid, null).await() }
         val token = tokens.appTokens[targetappid] ?: 0L
         val info = withTimeout(15000) {
@@ -643,7 +643,7 @@ class depotservice : Service() {
                 val cfg = child["config"]
                 val dlang = cfg["language"].value
                 val os = cfg["oslist"].value
-                if (dlang.equals(targetlang.steamlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
+                if (dlang.equals(targetlang.depotlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
                     val gid = child["manifests"]["public"]["gid"].value?.toLongOrNull() ?: continue
                     return id to gid
                 }
