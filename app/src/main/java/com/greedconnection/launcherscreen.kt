@@ -185,7 +185,7 @@ fun launcherscreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Image(
-                        painter = painterResource(id = R.drawable.gamehero),
+                        painter = painterResource(id = R.drawable.devi),
                         contentDescription = "Devil Connection",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
