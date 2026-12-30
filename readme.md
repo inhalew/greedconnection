@@ -27,11 +27,11 @@ Requires a Steam account that legally owns the game on [Steam](https://store.ste
 
 ## Touch controls
 
-- **Tap** — advance / interact
-- **Long press** — right click (hide UI / cancel)
-- **Two-finger hold** — fast skip
-- **Two-finger swipe up** — backlog
-- **Back gesture** — exit confirmation dialog
+- **Tap** - advance / interact
+- **Long press** - right click (hide UI / cancel)
+- **Two-finger hold** - fast skip
+- **Two-finger swipe up** - backlog
+- **Back gesture** - exit confirmation dialog
 
 ## Requirements
 
