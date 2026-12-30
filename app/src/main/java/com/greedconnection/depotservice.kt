@@ -73,6 +73,8 @@ data class downloadstate(
 }
 
 object gamefiles {
+    val savelock = Any()
+
     fun gamedir(context: Context): File {
         val base = context.getExternalFilesDir("game") ?: File(context.filesDir, "game")
         if (!base.exists()) base.mkdirs()
@@ -172,11 +174,24 @@ object downloadhub {
     }
 
     fun pause(context: Context) {
-        context.startService(Intent(context, depotservice::class.java).setAction(depotservice.actionpause))
+        val cur = mutablestate.value.phase
+        if (cur != dlphase.preparing && cur != dlphase.downloading) return
+        runCatching {
+            context.startService(Intent(context, depotservice::class.java).setAction(depotservice.actionpause))
+        }
     }
 
     fun cancel(context: Context) {
-        context.startService(Intent(context, depotservice::class.java).setAction(depotservice.actioncancel))
+        val cur = mutablestate.value.phase
+        val haspartial = gamefiles.partfile(context).exists() || gamefiles.statefile(context).exists()
+        if ((cur == dlphase.notinstalled || cur == dlphase.installed) && !haspartial) return
+        runCatching {
+            context.startService(Intent(context, depotservice::class.java).setAction(depotservice.actioncancel))
+        }.onFailure {
+            gamefiles.partfile(context).delete()
+            gamefiles.statefile(context).delete()
+            refreshinstalled(context)
+        }
     }
 
     fun uninstall(context: Context) {
@@ -206,9 +221,13 @@ class depotservice : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             actionpause -> {
+                val hadactive = workerjob?.isActive == true
                 workerjob?.cancel()
                 workerjob = null
-                downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
+                val haspartial = gamefiles.partfile(this).exists() && !gamefiles.isinstalled(this)
+                if (hadactive || haspartial) {
+                    downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -420,6 +439,7 @@ class depotservice : Service() {
                 throw IllegalStateException("Not enough storage (${formatgb(avail)} GB free)")
             }
 
+            releasewakelock()
             val pm = getSystemService(PowerManager::class.java)
             val wakelock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "greedconnection:dl")
             activewakelock = wakelock
@@ -535,9 +555,11 @@ class depotservice : Service() {
             }
 
             val target = gamefiles.asarfile(this)
-            if (target.exists()) target.delete()
             if (!part.renameTo(target)) {
-                throw IllegalStateException("Failed to finalize app.asar")
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    throw IllegalStateException("Failed to finalize app.asar")
+                }
             }
             stfile.delete()
             runCatching {
@@ -687,6 +709,7 @@ class depotservice : Service() {
                         if (match.uncompressedLength != nc.uncompressedLength) continue
                         var copied = 0L
                         val total = nc.uncompressedLength.toLong()
+                        if (src.length() < match.offset + total) continue
                         while (copied < total) {
                             val n = schan.transferTo(match.offset + copied, total - copied, dchan.position(nc.offset + copied))
                             if (n <= 0L) break

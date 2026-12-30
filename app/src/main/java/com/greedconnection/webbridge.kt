@@ -51,20 +51,34 @@ class webbridge(
         val ap = asarpath(path)
         if (ap != null) return true
         val f = resolvefile(path) ?: return false
-        return f.exists()
+        return synchronized(gamefiles.savelock) { f.exists() }
     }
 
     @JavascriptInterface
     fun makeDir(path: String) {
         val f = resolvefile(path) ?: return
-        if (!f.exists()) f.mkdirs()
+        synchronized(gamefiles.savelock) {
+            if (!f.exists()) f.mkdirs()
+        }
     }
 
     @JavascriptInterface
     fun writeFile(path: String, value: String) {
         val f = resolvefile(path) ?: return
-        f.parentFile?.mkdirs()
-        f.writeText(value, Charsets.UTF_8)
+        synchronized(gamefiles.savelock) {
+            val parent = f.parentFile
+            parent?.mkdirs()
+            val tmp = File(parent ?: savedir, "${f.name}.tmp")
+            runCatching {
+                tmp.writeText(value, Charsets.UTF_8)
+                if (!tmp.renameTo(f)) {
+                    tmp.copyTo(f, overwrite = true)
+                    tmp.delete()
+                }
+            }.onFailure {
+                tmp.delete()
+            }
+        }
         if (f.name.endsWith(".sav", ignoreCase = true)) {
             steam.synccloudup(savedir, immediate = false)
         }
@@ -75,15 +89,19 @@ class webbridge(
         val ap = asarpath(path)
         if (ap != null) return reader.readtext(ap).orEmpty()
         val f = resolvefile(path) ?: return ""
-        if (!f.exists() || !f.isFile) return ""
-        return runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("")
+        return synchronized(gamefiles.savelock) {
+            if (!f.exists() || !f.isFile) ""
+            else runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("")
+        }
     }
 
     @JavascriptInterface
     fun rm(path: String) {
         val f = resolvefile(path) ?: return
         if (f == savedir) return
-        f.deleteRecursively()
+        synchronized(gamefiles.savelock) {
+            f.deleteRecursively()
+        }
     }
 
     @JavascriptInterface
@@ -98,11 +116,21 @@ class webbridge(
                     put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                     put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/DevilConnection")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
-                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: return ""
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                filename
+                try {
+                    val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("stream")
+                    out.use { it.write(bytes) }
+                    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                    filename
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    ""
+                }
             } else {
                 val dir = File(savedir, "photos").apply { mkdirs() }
                 val out = File(dir, filename)
@@ -164,11 +192,13 @@ video::-webkit-media-controls,video::-webkit-media-controls-enclosure,video::-we
 var b=window.greednative;
 var cfg={aspect:"$aspect",scale:$scale,res:$resfactor,mem:$memsaver,gestures:$gestures};
 var audioctxs=[];
+function safeasync(p){if(p&&p.catch)p.catch(function(){});}
 function wrapctx(name){
 var Orig=window[name];
 if(!Orig||Orig.greedwrapped)return;
 var Wrapped=function(){
 var c=Reflect.construct(Orig,arguments);
+audioctxs=audioctxs.filter(function(x){return x&&x.state!=="closed";});
 audioctxs.push(c);
 return c;
 };
@@ -183,15 +213,15 @@ try{
 for(var i=0;i<audioctxs.length;i++){
 var c=audioctxs[i];
 if(!c||c.state==="closed")continue;
-if(pause)c.suspend();else c.resume();
+if(pause)safeasync(c.suspend());else safeasync(c.resume());
 }
 if(window.Howler&&window.Howler.ctx&&window.Howler.ctx.state!=="closed"){
-if(pause)window.Howler.ctx.suspend();else window.Howler.ctx.resume();
+if(pause)safeasync(window.Howler.ctx.suspend());else safeasync(window.Howler.ctx.resume());
 }
 var els=document.querySelectorAll("audio,video");
 for(var j=0;j<els.length;j++){
 if(pause){els[j].greedwasplaying=!els[j].paused;els[j].pause();}
-else if(els[j].greedwasplaying){els[j].play();}
+else if(els[j].greedwasplaying){els[j].greedwasplaying=false;safeasync(els[j].play());}
 }
 }catch(e){}
 };
@@ -200,13 +230,13 @@ try{
 if(window.Howler){
 if(window.Howler.stop)window.Howler.stop();
 if(window.Howler.unload)window.Howler.unload();
-if(window.Howler.ctx&&window.Howler.ctx.state!=="closed")window.Howler.ctx.close();
+if(window.Howler.ctx&&window.Howler.ctx.state!=="closed")safeasync(window.Howler.ctx.close());
 }
 }catch(e){}
 try{
 for(var i=0;i<audioctxs.length;i++){
 var c=audioctxs[i];
-if(c&&c.state!=="closed")c.close();
+if(c&&c.state!=="closed")safeasync(c.close());
 }
 audioctxs=[];
 }catch(e){}
@@ -265,7 +295,7 @@ return new Promise(function(res,rej){
 var u=URL.createObjectURL(blob);
 var img=new Image();
 img.decoding="async";
-img.onload=function(){res(img);};
+img.onload=function(){URL.revokeObjectURL(u);res(img);};
 img.onerror=function(e){URL.revokeObjectURL(u);rej(e);};
 img.src=u;
 });

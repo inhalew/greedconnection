@@ -69,7 +69,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class achievemententry(
     val title: String,
@@ -299,8 +301,8 @@ fun launcherscreen(
                 ontogglecloudsaves = ontogglecloudsaves,
                 onverify = {
                     showsettings = false
-                    val ok = onverify()
                     scope.launch {
+                        val ok = withContext(Dispatchers.IO) { onverify() }
                         snackbar.showSnackbar(if (ok) text.snackverifyok else text.snackverifyfail)
                     }
                 },

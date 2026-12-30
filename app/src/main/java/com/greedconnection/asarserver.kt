@@ -42,7 +42,7 @@ class asarserver(
                 runCatching { client.close() }
                 break
             }
-            runCatching { pool.execute { handle(client) } }.onFailure {
+            runCatching { pool.execute(clienttask(client) { handle(client) }) }.onFailure {
                 runCatching { client.close() }
             }
         }
@@ -89,12 +89,25 @@ class asarserver(
                 val mime = asarreader.mimetype(clean)
                 val contenttype = if (asarreader.istextmime(mime)) "$mime; charset=utf-8" else mime
 
-                if (rangeheader != null && rangeheader.startsWith("bytes=")) {
+                if (rangeheader != null && rangeheader.startsWith("bytes=") && entry.size > 0L) {
                     val spec = rangeheader.removePrefix("bytes=").substringBefore(',')
-                    val rp = spec.split('-')
+                    val rp = spec.split('-', limit = 2)
                     val total = entry.size
-                    val start = rp.getOrNull(0)?.toLongOrNull() ?: 0L
-                    val end = (rp.getOrNull(1)?.toLongOrNull() ?: (total - 1L)).coerceAtMost(total - 1L)
+                    val p0 = rp.getOrNull(0).orEmpty().trim()
+                    val p1 = rp.getOrNull(1).orEmpty().trim()
+                    val start = if (p0.isEmpty()) {
+                        val suffix = p1.toLongOrNull() ?: 0L
+                        if (suffix > 0L) (total - suffix).coerceAtLeast(0L) else -1L
+                    } else {
+                        p0.toLongOrNull() ?: -1L
+                    }
+                    val end = if (p0.isEmpty()) {
+                        total - 1L
+                    } else if (p1.isEmpty()) {
+                        total - 1L
+                    } else {
+                        (p1.toLongOrNull() ?: -1L).coerceAtMost(total - 1L)
+                    }
                     if (start in 0..end && end < total) {
                         val len = end - start + 1L
                         writehead(out, "206 Partial Content", contenttype, len, "bytes $start-$end/$total")
@@ -146,6 +159,12 @@ class asarserver(
     override fun close() {
         running.set(false)
         runCatching { socket.close() }
-        pool.shutdownNow()
+        for (task in pool.shutdownNow()) {
+            if (task is clienttask) runCatching { task.sock.close() }
+        }
     }
+}
+
+private class clienttask(val sock: Socket, private val action: () -> Unit) : Runnable {
+    override fun run() = action()
 }

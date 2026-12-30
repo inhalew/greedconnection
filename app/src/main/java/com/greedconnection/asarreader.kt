@@ -48,6 +48,9 @@ class asarreader(file: File) : Closeable {
         val headersize = buf.int.toLong() and 0xFFFFFFFFL
         buf.int
         val strlen = buf.int
+        if (strlen <= 0 || strlen > 64 * 1024 * 1024) {
+            throw IllegalStateException("Invalid ASAR header length")
+        }
         val jsonbytes = ByteArray(strlen)
         readfully(16L, jsonbytes)
         baseoffset = 8L + headersize
@@ -74,9 +77,9 @@ class asarreader(file: File) : Closeable {
     }
 
     fun normalize(raw: String): String {
-        val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
-        val noquery = decoded.substringBefore('?').substringBefore('#')
-        var clean = noquery.replace('\\', '/')
+        val noquery = raw.substringBefore('?').substringBefore('#')
+        val decoded = runCatching { URLDecoder.decode(noquery.replace("+", "%2B"), "UTF-8") }.getOrDefault(noquery)
+        var clean = decoded.replace('\\', '/')
         while (clean.startsWith("/")) clean = clean.substring(1)
         while (clean.startsWith("./")) clean = clean.substring(2)
         val parts = ArrayList<String>()
@@ -103,7 +106,7 @@ class asarreader(file: File) : Closeable {
 
     fun readbytes(path: String): ByteArray? {
         val entry = lookup(path) ?: return null
-        if (entry.size > 32L * 1024L * 1024L) return null
+        if (entry.size < 0L || entry.size > 32L * 1024L * 1024L) return null
         val out = ByteArray(entry.size.toInt())
         readfully(baseoffset + entry.offset, out)
         return out

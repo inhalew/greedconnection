@@ -269,10 +269,14 @@ class appstorage(context: Context) {
             .apply()
     }
 
-    private fun secretkey(): SecretKey {
+    private fun secretkey(reset: Boolean = false): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = ks.getKey(keyalias, null) as? SecretKey
-        if (existing != null) return existing
+        if (reset) {
+            runCatching { ks.deleteEntry(keyalias) }
+        } else {
+            val existing = runCatching { ks.getKey(keyalias, null) as? SecretKey }.getOrNull()
+            if (existing != null) return existing
+        }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         val spec = KeyGenParameterSpec.Builder(
             keyalias,
@@ -288,9 +292,13 @@ class appstorage(context: Context) {
 
     private fun encrypt(plain: String): String {
         if (plain.isEmpty()) return ""
+        return encryptwith(plain, reset = false).ifEmpty { encryptwith(plain, reset = true) }
+    }
+
+    private fun encryptwith(plain: String, reset: Boolean): String {
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, secretkey())
+            cipher.init(Cipher.ENCRYPT_MODE, secretkey(reset))
             val iv = cipher.iv
             val bytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             val combined = ByteArray(1 + iv.size + bytes.size)

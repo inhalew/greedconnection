@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -45,10 +46,17 @@ class GameActivity : ComponentActivity() {
     private var customcallback: WebChromeClient.CustomViewCallback? = null
     private var rootcontainer: FrameLayout? = null
     private var activedialog: AlertDialog? = null
-    private val blankposter = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    private var pendingjsresult: JsResult? = null
     private var playingactive = false
     private var usecutout = true
     private var audiostopped = false
+
+    private fun clearactivedialog() {
+        activedialog?.dismiss()
+        activedialog = null
+        pendingjsresult?.cancel()
+        pendingjsresult = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -187,6 +195,11 @@ class GameActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView, url: String) {
                     spinner.visibility = View.GONE
                 }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (!isFinishing) finish()
+                    return true
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun getDefaultVideoPoster(): Bitmap = blankposter
@@ -199,31 +212,50 @@ class GameActivity : ComponentActivity() {
                 }
 
                 override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
-                    activedialog?.dismiss()
+                    if (isFinishing || isDestroyed) {
+                        result.cancel()
+                        return true
+                    }
+                    clearactivedialog()
+                    pendingjsresult = result
                     activedialog = AlertDialog.Builder(this@GameActivity)
                         .setMessage(message)
                         .setPositiveButton("OK") { dialog, which ->
+                            pendingjsresult = null
                             dialog.dismiss()
                             result.confirm()
                         }
-                        .setOnCancelListener { result.confirm() }
+                        .setOnCancelListener {
+                            pendingjsresult = null
+                            result.confirm()
+                        }
                         .show()
                     return true
                 }
 
                 override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
-                    activedialog?.dismiss()
+                    if (isFinishing || isDestroyed) {
+                        result.cancel()
+                        return true
+                    }
+                    clearactivedialog()
+                    pendingjsresult = result
                     activedialog = AlertDialog.Builder(this@GameActivity)
                         .setMessage(message)
                         .setPositiveButton("OK") { dialog, which ->
+                            pendingjsresult = null
                             dialog.dismiss()
                             result.confirm()
                         }
                         .setNegativeButton("Cancel") { dialog, which ->
+                            pendingjsresult = null
                             dialog.dismiss()
                             result.cancel()
                         }
-                        .setOnCancelListener { result.cancel() }
+                        .setOnCancelListener {
+                            pendingjsresult = null
+                            result.cancel()
+                        }
                         .show()
                     return true
                 }
@@ -253,7 +285,7 @@ class GameActivity : ComponentActivity() {
     private fun showexitdialog() {
         val lang = (application as App).storage.loadsettings().lang
         val text = textfor(lang)
-        activedialog?.dismiss()
+        clearactivedialog()
         activedialog = AlertDialog.Builder(this)
             .setTitle("Devil Connection")
             .setMessage(text.exitconfirm)
@@ -330,8 +362,7 @@ class GameActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        activedialog?.dismiss()
-        activedialog = null
+        clearactivedialog()
         scope.cancel()
         val app = application as App
         if (playingactive) {
@@ -351,7 +382,10 @@ class GameActivity : ComponentActivity() {
         server = null
         readerref?.close()
         readerref = null
-        if (!blankposter.isRecycled) blankposter.recycle()
         super.onDestroy()
+    }
+
+    companion object {
+        private val blankposter: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 }
