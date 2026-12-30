@@ -2,7 +2,6 @@ package com.greedconnection
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
-import android.content.ComponentCallbacks2
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -316,13 +315,6 @@ class GameActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyimmersive()
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            webview?.clearCache(false)
-        }
     }
 
     private fun stopaudio() {
