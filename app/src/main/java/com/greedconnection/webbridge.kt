@@ -576,7 +576,7 @@ if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.tmp&&window.TYRANO.kag.tm
 document.addEventListener("pointerdown",unlockaudio,{passive:true});
 document.addEventListener("touchstart",unlockaudio,{passive:true});
 if(cfg.gestures){
-var lptimer=0,skiptimer=0,lpfired=false,skipping=false,twofired=false;
+var lptimer=0,skiptimer=0,resettimer=0,lpfired=false,skipping=false,twofired=false;
 var sx0=0,sy0=0,tx0=0,ty0=0,lptarget=null;
 function firermb(el,x,y){
 var t=el||document.body;
@@ -591,15 +591,15 @@ skipping=false;
 try{if(window.TYRANO&&window.TYRANO.kag)window.TYRANO.kag.stat.is_skip=false;}catch(e){}
 }
 document.addEventListener("touchstart",function(e){
-clearTimeout(lptimer);clearTimeout(skiptimer);
+clearTimeout(lptimer);clearTimeout(skiptimer);clearTimeout(resettimer);
 if(e.touches.length===1){
-lpfired=false;
+lpfired=false;twofired=false;
 var t=e.touches[0];
 sx0=t.clientX;sy0=t.clientY;lptarget=e.target;
 lptimer=setTimeout(function(){
 lpfired=true;
 firermb(lptarget,sx0,sy0);
-},420);
+},650);
 }else if(e.touches.length===2){
 lpfired=false;twofired=false;
 tx0=(e.touches[0].clientX+e.touches[1].clientX)/2;
@@ -633,11 +633,17 @@ if(e.touches.length<2)stopskip();
 if(lpfired||twofired){
 e.preventDefault();
 e.stopImmediatePropagation();
-if(e.touches.length===0){setTimeout(function(){lpfired=false;twofired=false;},120);}
+if(e.touches.length===0){resettimer=setTimeout(function(){lpfired=false;twofired=false;},120);}
+return;
+}
+if(e.touches.length===0&&window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.stat&&window.TYRANO.kag.stat.is_hide_message){
+window.TYRANO.kag.layer.showMessageLayers();
+e.preventDefault();
+e.stopImmediatePropagation();
 }
 },{capture:true,passive:false});
 document.addEventListener("touchcancel",function(){
-clearTimeout(lptimer);clearTimeout(skiptimer);stopskip();lpfired=false;twofired=false;
+clearTimeout(lptimer);clearTimeout(skiptimer);clearTimeout(resettimer);stopskip();lpfired=false;twofired=false;
 },{passive:true});
 document.addEventListener("click",function(e){
 if(lpfired||twofired){e.preventDefault();e.stopImmediatePropagation();}
