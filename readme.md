@@ -21,7 +21,7 @@ Requires a Steam account that legally owns the game on [Steam](https://store.ste
 - **Ownership verification** directly through Steam licenses (`AppID 3054820`)
 - **Direct Steam CDN download** in the background with notification progress, pause/resume, Wi-Fi-only mode, and delta chunk updates
 - **Zero-unpack runtime** streaming `app.asar` directly over a local loopback server (`Adreno`, `Mali`, `Xclipse`, `PowerVR`)
-- **Full Steam integration**: live playtime tracking, achievement unlocking, Steam Cloud save sync compatible with PC saves, and offline sync queue
+- **Full Steam integration**: live playtime tracking, achievement unlocking, Steam Cloud save sync compatible with PC saves, offline sync queue etc.
 - **Display and performance controls**: aspect ratio (`4:3 Fit`, `Fill`, `Stretch`), render resolution (`1280×960`, `960×720`, `640×480`), orientation, viewport scale, cutout toggle, memory saver
 - **Interface languages**: English, Japanese, Korean (auto-detected from system locale)
 
@@ -38,6 +38,7 @@ Requires a Steam account that legally owns the game on [Steam](https://store.ste
 - Android 8.0 (API 26) or newer
 - ~7 GB free storage for `app.asar`
 - Steam account owning [Devil Connection](https://store.steampowered.com/app/3054820/)
+- Disable battery optimization of the app if you have Samsung / Xiaomi device
 
 ## Build
 
