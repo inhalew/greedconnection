@@ -1,4 +1,4 @@
-package com.greedconnection
+package com.greedconnection // Japanese n Korean was translated by AI, if you want to add your language here or fix ai translation give a pull request
 
 import java.util.Locale
 
