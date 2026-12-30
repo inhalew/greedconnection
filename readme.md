@@ -13,7 +13,7 @@ If you're PLAYISM guy or dev from ChaoGames and you very dont like that this stu
 
 | Sign in | Launcher | Settings |
 | :---: | :---: | :---: |
-| ![Sign in](docs/login.png) | ![Launcher](docs/launcher.png) | ![Settings](docs/settings.png) |
+| <img src="docs/login.png" width="260" alt="Sign in"> | <img src="docs/launcher.png" width="260" alt="Launcher"> | <img src="docs/settings.png" width="260" alt="Settings"> |
 
 ![In-game](docs/game.png)
 
