@@ -7,6 +7,8 @@
 Unofficial native Android launcher and runtime layer for **Devil Connection** (`でびるコネクショん`).
 Requires a Steam account that legally owns the game on [Steam](https://store.steampowered.com/app/3054820/). No game assets are distributed in this repository!1!!
 
+If you're PLAYISM guy or dev from ChaoGames and you very dont like that this stuff exist and want to wipe my shit out from existence leave a message: brandslovetelemetry@gmail.com (mail), [@barpyfartz](t.me/barpyfartz) (telegram)
+
 ## Screenshots
 
 | Sign in | Launcher | Settings |
