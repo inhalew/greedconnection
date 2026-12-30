@@ -17,6 +17,9 @@ Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](t.me/barpyfartz) (t
 
 ![In-game](docs/game.png)
 
+![Steam In-Game status from phone](docs/steamstatus.jpg)
+*Steam shows live In-Game status and tracks playtime even when playing on Android.*
+
 ## Supported
 
 - **Steam authentication** via password + Steam Guard (mobile approval, TOTP, email) or QR code, with encrypted token storage (`AndroidKeyStore`)
