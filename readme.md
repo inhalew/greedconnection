@@ -49,4 +49,4 @@ APK output: `app/build/outputs/apk/release/app-release.apk`.
 
 ## Disclaimer
 
-This is an unofficial, fan-made compatibility layer and is not affiliated with or endorsed by the game's developer or Valve. Buy the original game on [Steam](https://store.steampowered.com/app/3054820/). If you still didn't because you're broke af patch source code to use pirated ver wtv (DO NOT INSTALL PIRATED VER FROM SKETCHY WEBSITES!! If you r broke ass bitch use rutracker.org)
+This is an unofficial, fan-made compatibility layer and is not affiliated with or endorsed by the game's developer or Valve. Buy the original game on [Steam](https://store.steampowered.com/app/3054820/). If you still didn't because you're broke af patch source code to use pirated ver wtv (DO NOT INSTALL PIRATED VER FROM SKETCHY WEBSITES!! If you r broke ass bitch use rutracker.org. If you have the money js buy the game lol its 10 euros)
