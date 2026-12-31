@@ -349,6 +349,46 @@ base.style.marginLeft=Math.floor((vw-rw)/2)+"px";
 base.style.marginTop=Math.floor((vh-rh)/2)+"px";
 }
 var eyegen=0;
+var lasttap=0;
+function patchtap(){
+if(!window.${'$'}||!window.${'$'}.event||!window.${'$'}.event.tap||window.${'$'}.event.tap.greedfixed)return;
+var fn=function(o){
+o.each(function(){
+var el=window.${'$'}(this);
+if(el.data("greedtapbound"))return;
+el.data("greedtapbound",true);
+el.on("touchstart.greedtap",function(e){
+var ts=e.originalEvent&&e.originalEvent.touches;
+if(!ts||ts.length!==1)return;
+var sx=ts[0].clientX,sy=ts[0].clientY;
+el.data("event.tap.moved",false);
+el.off("touchmove.greedtap touchend.greedtap touchcancel.greedtap");
+el.on("touchmove.greedtap",function(me){
+var mt=me.originalEvent&&me.originalEvent.touches;
+if(mt&&mt.length===1&&Math.hypot(mt[0].clientX-sx,mt[0].clientY-sy)>18){
+el.data("event.tap.moved",true);
+}
+});
+el.one("touchend.greedtap",function(ev){
+el.off("touchmove.greedtap touchcancel.greedtap");
+if(!el.data("event.tap.moved")){
+var now=Date.now();
+if(now-lasttap<60)return;
+lasttap=now;
+ev.preventDefault();
+ev.stopPropagation();
+el.trigger("tap");
+}
+});
+el.one("touchcancel.greedtap",function(){
+el.off("touchmove.greedtap touchend.greedtap");
+});
+});
+});
+};
+fn.greedfixed=true;
+window.${'$'}.event.tap=fn;
+}
 function clearapngtimers(c){
 if(c&&c.greedtimers){
 for(var i=0;i<c.greedtimers.length;i++)clearTimeout(c.greedtimers[i]);
@@ -368,6 +408,7 @@ ${'$'}(this).stop(true,false).remove();
 }
 }
 function hookengine(){
+patchtap();
 if(window.tyrano&&window.tyrano.base&&!window.tyrano.base.greedhooked){
 window.tyrano.base.greedhooked=true;
 window.tyrano.base._fitBaseSize=function(w,h){
@@ -703,6 +744,7 @@ kl.setLayerHtml.greedhooked=true;
 }
 }
 }
+document.addEventListener("DOMContentLoaded",patchtap,true);
 var hooktimer=setInterval(function(){
 hookengine();
 var mt=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag;
@@ -711,7 +753,8 @@ var blendok=mt&&mt.layermode&&mt.layermode.greedhooked&&mt.free_layermode&&mt.fr
 var apngtagok=mt&&mt.play_apng&&mt.play_apng.greedhooked&&mt.free_apng&&mt.free_apng.greedhooked&&mt.position&&mt.position.greedhooked;
 var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked);
 var layerok=kl&&kl.setLayerHtml&&kl.setLayerHtml.greedhooked;
-if(blendok&&apngtagok&&apngok&&layerok){
+var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&mt&&mt.tap_effect_start;
+if(blendok&&apngtagok&&apngok&&layerok&&tapok){
 clearInterval(hooktimer);
 }
 },100);
