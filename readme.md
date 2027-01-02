@@ -42,8 +42,9 @@ Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](t.me/barpyfartz) (t
 
 - Android 8.0 (API 26) or newer
 - ~7 GB free storage for `app.asar`
+- Anything that can held webview
 - Steam account owning [Devil Connection](https://store.steampowered.com/app/3054820/)
-- Disable battery optimization of the app if you have Samsung / Xiaomi device
+- Disabled battery optimization of the app if you have Samsung / Xiaomi device
 
 ## Build
 
@@ -55,4 +56,4 @@ APK output: `app/build/outputs/apk/release/app-release.apk`.
 
 ## Disclaimer
 
-This is an unofficial, fan-made compatibility layer and is not affiliated with or endorsed by the game's developer or Valve. Buy the original game on [Steam](https://store.steampowered.com/app/3054820/). If you still didn't because you're broke af patch source code to use pirated ver wtv (DO NOT INSTALL PIRATED VER FROM SKETCHY WEBSITES!! If you r broke ass bitch use rutracker.org. If you have the money js buy the game lol its 10 euros)
+This is an unofficial, fan-made compatibility layer and is not affiliated with or endorsed by the game's developer or Valve. Buy the original game on [Steam](https://store.steampowered.com/app/3054820/). If you still didn't because you're broke af patch source code to use pirated ver wtv
