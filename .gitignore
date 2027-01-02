@@ -5,3 +5,14 @@ app/build/
 local.properties
 *.iml
 .idea/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+.env
+*.apk
+*.aab

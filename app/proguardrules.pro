@@ -1,3 +1,4 @@
+-keepattributes JavascriptInterface
 -keepclassmembers class com.greedconnection.webbridge {
     @android.webkit.JavascriptInterface <methods>;
 }

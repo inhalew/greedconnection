@@ -135,6 +135,7 @@ data class uitext(
     val cloudtogglesub: String,
     val verifyfiles: String,
     val removefiles: String,
+    val removeconfirm: String,
     val syncsteam: String,
     val signout: String,
     val snackrefreshed: String,
@@ -146,7 +147,7 @@ data class uitext(
 )
 
 fun formatplaytime(mins: Int?, unit: String): String {
-    if (mins == null) return "—"
+    if (mins == null || mins < 0) return "—"
     val hours = mins / 60.0
     return if (hours < 0.1 && mins > 0) {
         String.format(Locale.US, "0.1 %s", unit)
@@ -174,7 +175,10 @@ fun errortext(kind: autherrorkind?, raw: String?, text: uitext): String? {
         autherrorkind.network -> text.errnetwork
         autherrorkind.expired -> text.errexpired
         autherrorkind.cancelled -> null
-        autherrorkind.generic -> if (!raw.isNullOrBlank()) "${text.errgeneric}: $raw" else text.errgeneric
+        autherrorkind.generic -> {
+            val clean = raw?.filter { it.code in 32..126 }?.trim()?.take(64).orEmpty()
+            if (clean.isNotEmpty()) "${text.errgeneric}: $clean" else text.errgeneric
+        }
     }
 }
 
@@ -276,6 +280,7 @@ fun textfor(lang: applang): uitext {
             cloudtogglesub = "Sync saves with your Steam account",
             verifyfiles = "Verify game files",
             removefiles = "Uninstall game files",
+            removeconfirm = "Delete downloaded game files (~6.8 GB)? Your saves will stay intact.",
             syncsteam = "Refresh Steam data",
             signout = "Sign out of Steam",
             snackrefreshed = "Steam data updated",
@@ -382,6 +387,7 @@ fun textfor(lang: applang): uitext {
             cloudtogglesub = "セーブデータを Steam と同期する",
             verifyfiles = "ファイルの整合性を確認",
             removefiles = "ゲームファイルを削除",
+            removeconfirm = "ダウンロード済みのゲームファイル（約6.8 GB）を削除しますか？セーブデータは残ります。",
             syncsteam = "Steam データを更新",
             signout = "Steam からサインアウト",
             snackrefreshed = "Steam データを更新しました",
@@ -488,6 +494,7 @@ fun textfor(lang: applang): uitext {
             cloudtogglesub = "与您的 Steam 账号同步存档",
             verifyfiles = "验证游戏文件",
             removefiles = "卸载游戏文件",
+            removeconfirm = "确定要删除已下载的游戏文件（约 6.8 GB）吗？您的存档不会被删除。",
             syncsteam = "刷新 Steam 数据",
             signout = "退出 Steam 登录",
             snackrefreshed = "Steam 数据已更新",
@@ -594,6 +601,7 @@ fun textfor(lang: applang): uitext {
             cloudtogglesub = "Steam 계정과 저장 파일 동기화",
             verifyfiles = "게임 파일 무결성 확인",
             removefiles = "게임 파일 삭제",
+            removeconfirm = "다운로드한 게임 파일(약 6.8 GB)을 삭제할까요? 저장 파일은 유지됩니다.",
             syncsteam = "Steam 데이터 새로고침",
             signout = "Steam 로그아웃",
             snackrefreshed = "Steam 데이터 업데이트 완료",

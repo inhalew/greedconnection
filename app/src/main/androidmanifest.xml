@@ -9,12 +9,12 @@
 
     <application
         android:name=".App"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/iclauncher"
         android:label="@string/appname"
+        android:networkSecurityConfig="@xml/networksecurity"
         android:supportsRtl="true"
-        android:theme="@style/apptheme"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/apptheme">
         <activity
             android:name=".MainActivity"
             android:exported="true"

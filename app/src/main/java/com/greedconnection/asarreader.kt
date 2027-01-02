@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
+import java.util.Locale
 
 data class asarentry(
     val offset: Long,
@@ -20,6 +21,7 @@ class asarreader(file: File) : Closeable {
     private val entries = HashMap<String, asarentry>(4096)
     private val lowermap = HashMap<String, String>(4096)
     private var baseoffset = 0L
+    private val filesize = channel.size()
 
     init {
         try {
@@ -41,6 +43,9 @@ class asarreader(file: File) : Closeable {
     }
 
     private fun parseheader() {
+        if (filesize < 16L) {
+            throw IllegalStateException("Invalid ASAR size")
+        }
         val head = ByteArray(16)
         readfully(0L, head)
         val buf = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
@@ -48,30 +53,39 @@ class asarreader(file: File) : Closeable {
         val headersize = buf.int.toLong() and 0xFFFFFFFFL
         buf.int
         val strlen = buf.int
-        if (strlen <= 0 || strlen > 64 * 1024 * 1024) {
+        if (strlen <= 0 || strlen > 16 * 1024 * 1024) {
             throw IllegalStateException("Invalid ASAR header length")
+        }
+        if (16L + strlen.toLong() > filesize || headersize < 8L + strlen.toLong()) {
+            throw IllegalStateException("Invalid ASAR header bounds")
+        }
+        baseoffset = 8L + headersize
+        if (baseoffset > filesize) {
+            throw IllegalStateException("Invalid ASAR base offset")
         }
         val jsonbytes = ByteArray(strlen)
         readfully(16L, jsonbytes)
-        baseoffset = 8L + headersize
         val root = JSONObject(String(jsonbytes, Charsets.UTF_8))
-        walk(root, "")
+        walk(root, "", 0)
     }
 
-    private fun walk(node: JSONObject, prefix: String) {
+    private fun walk(node: JSONObject, prefix: String, depth: Int) {
+        if (depth > 64) return
         val files = node.optJSONObject("files") ?: return
         val keys = files.keys()
+        val maxdata = filesize - baseoffset
         while (keys.hasNext()) {
             val name = keys.next()
-            val child = files.getJSONObject(name)
+            val child = files.optJSONObject(name) ?: continue
             val full = if (prefix.isEmpty()) name else "$prefix/$name"
             if (child.has("files")) {
-                walk(child, full)
-            } else if (child.has("offset")) {
-                val offset = child.getString("offset").toLong()
-                val size = child.getLong("size")
+                walk(child, full, depth + 1)
+            } else if (child.has("offset") && !child.optBoolean("unpacked", false)) {
+                val offset = child.optString("offset").toLongOrNull() ?: continue
+                val size = child.optLong("size", -1L)
+                if (offset < 0L || size < 0L || offset > maxdata || size > maxdata - offset) continue
                 entries[full] = asarentry(offset, size)
-                lowermap[full.lowercase()] = full
+                lowermap[full.lowercase(Locale.ROOT)] = full
             }
         }
     }
@@ -79,6 +93,7 @@ class asarreader(file: File) : Closeable {
     fun normalize(raw: String): String {
         val noquery = raw.substringBefore('?').substringBefore('#')
         val decoded = runCatching { URLDecoder.decode(noquery.replace("+", "%2B"), "UTF-8") }.getOrDefault(noquery)
+        if (decoded.indexOf('\u0000') >= 0) return ""
         var clean = decoded.replace('\\', '/')
         while (clean.startsWith("/")) clean = clean.substring(1)
         while (clean.startsWith("./")) clean = clean.substring(2)
@@ -95,8 +110,9 @@ class asarreader(file: File) : Closeable {
 
     fun lookup(path: String): asarentry? {
         val key = normalize(path)
+        if (key.isEmpty()) return null
         entries[key]?.let { return it }
-        val folded = lowermap[key.lowercase()] ?: return null
+        val folded = lowermap[key.lowercase(Locale.ROOT)] ?: return null
         return entries[folded]
     }
 
@@ -129,7 +145,7 @@ class asarreader(file: File) : Closeable {
 
     companion object {
         fun mimetype(path: String): String {
-            return when (path.substringAfterLast('.', "").lowercase()) {
+            return when (path.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
                 "html", "htm" -> "text/html"
                 "js", "mjs" -> "application/javascript"
                 "css" -> "text/css"
@@ -173,6 +189,7 @@ private class channelstream(
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
         if (remaining <= 0L) return -1
         val toread = minOf(len.toLong(), remaining).toInt()
         val bb = ByteBuffer.wrap(b, off, toread)

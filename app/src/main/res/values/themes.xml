@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="apptheme" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="apptheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:filterTouchesWhenObscured">true</item>
+    </style>
 </resources>

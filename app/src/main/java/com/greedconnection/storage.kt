@@ -4,7 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -55,7 +57,6 @@ data class savedsession(
     val personaname: String,
     val steamid: Long,
     val refreshtoken: String,
-    val accesstoken: String,
     val guarddata: String,
     val owned: Boolean?,
     val playtimemins: Int?,
@@ -68,6 +69,8 @@ class appstorage(context: Context) {
     private val prefs = context.getSharedPreferences("greedprefs", Context.MODE_PRIVATE)
     private val secret = context.getSharedPreferences("greedsecret", Context.MODE_PRIVATE)
     private val keyalias = "greedsteamkey"
+    private val keylock = Any()
+    private val achlock = Any()
 
     fun loadsettings(): usersettings {
         val rawlang = prefs.getString("lang", null)
@@ -166,20 +169,38 @@ class appstorage(context: Context) {
         prefs.edit().putInt("installeddepot", id).apply()
     }
 
+    fun loadloginid(): Int {
+        synchronized(keylock) {
+            val existing = prefs.getInt("loginid", 0)
+            if (existing != 0) return existing
+            var next = 0
+            val rng = SecureRandom()
+            while (next == 0) next = rng.nextInt()
+            prefs.edit().putInt("loginid", next).apply()
+            return next
+        }
+    }
+
     fun loadpendingachievements(): Set<String> {
-        return prefs.getStringSet("pendingach", emptySet())?.toSet().orEmpty()
+        synchronized(achlock) {
+            return prefs.getStringSet("pendingach", emptySet())?.toSet().orEmpty()
+        }
     }
 
     fun addpendingachievement(name: String) {
-        val next = loadpendingachievements().toMutableSet()
-        next.add(name)
-        prefs.edit().putStringSet("pendingach", next).apply()
+        synchronized(achlock) {
+            val next = prefs.getStringSet("pendingach", emptySet())?.toMutableSet() ?: mutableSetOf()
+            next.add(name)
+            prefs.edit().putStringSet("pendingach", next).apply()
+        }
     }
 
     fun removependingachievement(name: String) {
-        val next = loadpendingachievements().toMutableSet()
-        if (next.remove(name)) {
-            prefs.edit().putStringSet("pendingach", next).apply()
+        synchronized(achlock) {
+            val next = prefs.getStringSet("pendingach", emptySet())?.toMutableSet() ?: return
+            if (next.remove(name)) {
+                prefs.edit().putStringSet("pendingach", next).apply()
+            }
         }
     }
 
@@ -193,7 +214,7 @@ class appstorage(context: Context) {
 
     fun loadsession(): savedsession? {
         val account = prefs.getString("accountname", null).orEmpty()
-        val refresh = decrypt(secret.getString("refreshtoken", null))
+        val refresh = decrypt(secret.getString("refreshtoken", null), "refreshtoken")
         if (account.isEmpty() || refresh.isEmpty()) return null
         val ownedint = prefs.getInt("owned", -1)
         val mins = prefs.getInt("playtimemins", -1)
@@ -203,8 +224,7 @@ class appstorage(context: Context) {
             personaname = prefs.getString("personaname", account).orEmpty().ifEmpty { account },
             steamid = prefs.getLong("steamid", 0L),
             refreshtoken = refresh,
-            accesstoken = decrypt(secret.getString("accesstoken", null)),
-            guarddata = decrypt(secret.getString("guarddata", null)),
+            guarddata = decrypt(secret.getString("guarddata", null), "guarddata"),
             owned = when (ownedint) {
                 1 -> true
                 0 -> false
@@ -217,17 +237,24 @@ class appstorage(context: Context) {
         )
     }
 
-    fun savetokens(account: String, refresh: String, access: String, guard: String) {
-        prefs.edit().putString("accountname", account).apply()
+    fun savetokens(account: String, refresh: String, guard: String): Boolean {
+        val encrefresh = encrypt(refresh, "refreshtoken") ?: return false
+        val encguard = if (guard.isNotEmpty()) encrypt(guard, "guarddata") else null
         val ed = secret.edit()
-        ed.putString("refreshtoken", encrypt(refresh))
-        if (access.isNotEmpty()) ed.putString("accesstoken", encrypt(access))
-        if (guard.isNotEmpty()) ed.putString("guarddata", encrypt(guard))
-        ed.apply()
+        ed.putString("refreshtoken", encrefresh)
+        ed.remove("accesstoken")
+        if (encguard != null) {
+            ed.putString("guarddata", encguard)
+        } else if (guard.isEmpty()) {
+            ed.remove("guarddata")
+        }
+        val secok = ed.commit()
+        val prefok = prefs.edit().putString("accountname", account).commit()
+        return secok && prefok
     }
 
     fun loadguarddata(): String {
-        return decrypt(secret.getString("guarddata", null))
+        return decrypt(secret.getString("guarddata", null), "guarddata")
     }
 
     fun saveprofile(
@@ -262,43 +289,41 @@ class appstorage(context: Context) {
             .remove("cloudfiles")
             .remove("pendingach")
             .remove("pendingcloud")
-            .apply()
+            .commit()
         secret.edit()
             .remove("refreshtoken")
             .remove("accesstoken")
-            .apply()
+            .remove("guarddata")
+            .commit()
     }
 
-    private fun secretkey(reset: Boolean = false): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (reset) {
-            runCatching { ks.deleteEntry(keyalias) }
-        } else {
-            val existing = runCatching { ks.getKey(keyalias, null) as? SecretKey }.getOrNull()
-            if (existing != null) return existing
+    private fun secretkey(): SecretKey {
+        synchronized(keylock) {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(keyalias)) {
+                val existing = ks.getKey(keyalias, null) as? SecretKey
+                if (existing != null) return existing
+            }
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                keyalias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            gen.init(spec)
+            return gen.generateKey()
         }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        val spec = KeyGenParameterSpec.Builder(
-            keyalias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
     }
 
-    private fun encrypt(plain: String): String {
-        if (plain.isEmpty()) return ""
-        return encryptwith(plain, reset = false).ifEmpty { encryptwith(plain, reset = true) }
-    }
-
-    private fun encryptwith(plain: String, reset: Boolean): String {
+    private fun encrypt(plain: String, aad: String): String? {
+        if (plain.isEmpty()) return null
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, secretkey(reset))
+            cipher.init(Cipher.ENCRYPT_MODE, secretkey())
+            cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
             val iv = cipher.iv
             val bytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             val combined = ByteArray(1 + iv.size + bytes.size)
@@ -306,19 +331,32 @@ class appstorage(context: Context) {
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(bytes, 0, combined, 1 + iv.size, bytes.size)
             Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrDefault("")
+        }.onFailure {
+            Log.w("greedstorage", "encrypt failed: ${it.javaClass.simpleName}")
+        }.getOrNull()
     }
 
-    private fun decrypt(encoded: String?): String {
+    private fun decrypt(encoded: String?, aad: String): String {
         if (encoded.isNullOrEmpty()) return ""
+        val combined = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull() ?: return ""
+        if (combined.size < 29) return ""
+        val ivlen = combined[0].toInt() and 0xFF
+        if (ivlen !in 12..16 || combined.size < 1 + ivlen + 16) return ""
+        val iv = combined.copyOfRange(1, 1 + ivlen)
+        val data = combined.copyOfRange(1 + ivlen, combined.size)
+        val withaad = runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretkey(), GCMParameterSpec(128, iv))
+            cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        }.getOrNull()
+        if (withaad != null) return withaad
         return runCatching {
-            val combined = Base64.decode(encoded, Base64.NO_WRAP)
-            val ivlen = combined[0].toInt() and 0xFF
-            val iv = combined.copyOfRange(1, 1 + ivlen)
-            val data = combined.copyOfRange(1 + ivlen, combined.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, secretkey(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(data), Charsets.UTF_8)
+        }.onFailure {
+            Log.w("greedstorage", "decrypt failed: ${it.javaClass.simpleName}")
         }.getOrDefault("")
     }
 }

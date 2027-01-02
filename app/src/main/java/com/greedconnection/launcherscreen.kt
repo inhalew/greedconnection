@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -54,11 +55,15 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,9 +74,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 data class achievemententry(
     val title: String,
@@ -105,16 +110,32 @@ fun launcherscreen(
     onpause: () -> Unit,
     oncancel: () -> Unit,
     onplay: () -> Unit,
-    onverify: () -> Boolean,
-    onuninstall: () -> Unit,
+    onverify: () -> Unit,
+    onconsumeverify: () -> Unit,
+    onuninstall: ((Boolean) -> Unit) -> Unit,
     onrefreshsteam: () -> Unit,
     onreconnect: () -> Unit,
-    onsignout: () -> Unit
+    onsignout: () -> Unit,
+    snackmessage: String? = null,
+    onconsumesnack: () -> Unit = {}
 ) {
-    var showsettings by remember { mutableStateOf(false) }
-    var showachievements by remember { mutableStateOf(false) }
+    var showsettings by rememberSaveable { mutableStateOf(false) }
+    var showachievements by rememberSaveable { mutableStateOf(false) }
+    var showuninstallconfirm by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(download.verifyresult) {
+        val res = download.verifyresult ?: return@LaunchedEffect
+        onconsumeverify()
+        snackbar.showSnackbar(if (res) text.snackverifyok else text.snackverifyfail)
+    }
+
+    LaunchedEffect(snackmessage) {
+        val msg = snackmessage ?: return@LaunchedEffect
+        onconsumesnack()
+        snackbar.showSnackbar(msg)
+    }
 
     val displayname = steam.personaname.ifBlank { steam.accountname }
     val connlabel = when (steam.connection) {
@@ -128,7 +149,7 @@ fun launcherscreen(
         steam.cloudfiles == null -> "—"
         steam.cloudfiles == 0 -> text.cloudempty
         steam.cloudfiles == 1 -> text.cloudfileone
-        else -> String.format(text.cloudfilesfmt, steam.cloudfiles)
+        else -> runCatching { String.format(Locale.US, text.cloudfilesfmt, steam.cloudfiles) }.getOrDefault("${steam.cloudfiles}")
     }
 
     Scaffold(
@@ -286,6 +307,7 @@ fun launcherscreen(
                 accountname = displayname,
                 steamid = steam.steamid,
                 installed = download.phase == dlphase.installed,
+                verifying = download.verifying,
                 notifsgranted = notifsgranted,
                 onchangetheme = onchangetheme,
                 onchangeaspect = onchangeaspect,
@@ -301,15 +323,11 @@ fun launcherscreen(
                 ontogglecloudsaves = ontogglecloudsaves,
                 onverify = {
                     showsettings = false
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) { onverify() }
-                        snackbar.showSnackbar(if (ok) text.snackverifyok else text.snackverifyfail)
-                    }
+                    onverify()
                 },
                 onuninstall = {
                     showsettings = false
-                    onuninstall()
-                    scope.launch { snackbar.showSnackbar(text.snackremoved) }
+                    showuninstallconfirm = true
                 },
                 onrefresh = {
                     showsettings = false
@@ -326,6 +344,32 @@ fun launcherscreen(
                 }
             )
         }
+    }
+
+    if (showuninstallconfirm) {
+        AlertDialog(
+            onDismissRequest = { showuninstallconfirm = false },
+            shape = RoundedCornerShape(cardradius),
+            title = { Text(text.removefiles) },
+            text = { Text(text.removeconfirm) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showuninstallconfirm = false
+                        onuninstall { ok ->
+                            if (ok) scope.launch { snackbar.showSnackbar(text.snackremoved) }
+                        }
+                    }
+                ) {
+                    Text(text.btnconfirm, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showuninstallconfirm = false }) {
+                    Text(text.btncancel)
+                }
+            }
+        )
     }
 
     if (showachievements) {
@@ -718,6 +762,7 @@ private fun settingssheet(
     accountname: String,
     steamid: Long,
     installed: Boolean,
+    verifying: Boolean,
     notifsgranted: Boolean,
     onchangetheme: (themepref) -> Unit,
     onchangeaspect: (aspectmode) -> Unit,
@@ -861,6 +906,9 @@ private fun settingssheet(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        var sliderval by remember(settings.scalepercent) { mutableFloatStateOf(settings.scalepercent.toFloat()) }
+        val shownpct = ((sliderval / 5f).roundToInt() * 5).coerceIn(75, 115)
+
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -874,15 +922,17 @@ private fun settingssheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "${settings.scalepercent}%",
+                text = "$shownpct%",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
         Slider(
-            value = settings.scalepercent.toFloat(),
-            onValueChange = { v ->
-                val snapped = ((v / 5f).toInt() * 5).coerceIn(75, 115)
+            value = sliderval,
+            onValueChange = { v -> sliderval = v },
+            onValueChangeFinished = {
+                val snapped = ((sliderval / 5f).roundToInt() * 5).coerceIn(75, 115)
+                sliderval = snapped.toFloat()
                 if (snapped != settings.scalepercent) onchangescale(snapped)
             },
             valueRange = 75f..115f,
@@ -987,7 +1037,8 @@ private fun settingssheet(
             )
             sheetaction(
                 icon = Icons.Outlined.VerifiedUser,
-                label = text.verifyfiles,
+                label = if (verifying) "${text.verifyfiles}..." else text.verifyfiles,
+                enabled = !verifying,
                 onclick = onverify
             )
             sheetaction(
@@ -1056,14 +1107,19 @@ private fun sheetaction(
     icon: ImageVector,
     label: String,
     destructive: Boolean = false,
+    enabled: Boolean = true,
     onclick: () -> Unit
 ) {
-    val tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        destructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onclick)
+            .clickable(enabled = enabled, onClick = onclick)
             .padding(horizontal = 20.dp, vertical = 13.dp)
     ) {
         Icon(

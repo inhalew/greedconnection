@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,21 +22,27 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         val app = application as App
         setContent {
             appmain(
+                activity = this,
                 storage = app.storage,
                 bridge = app.steam,
                 onsystembars = { dark ->
@@ -45,6 +52,11 @@ class MainActivity : ComponentActivity() {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     }
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                },
+                onhideoverlays = { hide ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        window.setHideOverlayWindows(hide)
+                    }
                 }
             )
         }
@@ -52,19 +64,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        downloadhub.refreshinstalled(this)
+        val app = application as App
+        app.appscope.launch { downloadhub.refreshinstalled(applicationContext) }
     }
 }
 
 @Composable
 private fun appmain(
+    activity: ComponentActivity,
     storage: appstorage,
     bridge: steambridge,
-    onsystembars: (Boolean) -> Unit
+    onsystembars: (Boolean) -> Unit,
+    onhideoverlays: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(storage.loadsettings()) }
-    var langmenuopen by remember { mutableStateOf(false) }
+    var langmenuopen by rememberSaveable { mutableStateOf(false) }
     val steam by bridge.state.collectAsState()
     val download by downloadhub.state.collectAsState()
     var notifsgranted by remember {
@@ -76,12 +92,16 @@ private fun appmain(
                 ) == PackageManager.PERMISSION_GRANTED
         )
     }
-    var pendingdownload by remember { mutableStateOf(false) }
+    var pendingdownload by rememberSaveable { mutableStateOf(false) }
+    var notifasked by rememberSaveable { mutableStateOf(false) }
+    var launching by remember { mutableStateOf(false) }
+    var snackmessage by remember { mutableStateOf<String?>(null) }
     val lifecycleowner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleowner, context) {
         val obs = LifecycleEventObserver { source, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                launching = false
                 notifsgranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(
                         context,
@@ -100,15 +120,22 @@ private fun appmain(
         onsystembars(darktheme)
     }
 
+    LaunchedEffect(steam.signedin) {
+        onhideoverlays(!steam.signedin)
+    }
+
     val notiflauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        notifasked = true
         notifsgranted = granted
         storage.savenotifs(granted)
         settings = settings.copy(notifsenabled = granted)
         if (pendingdownload) {
             pendingdownload = false
-            downloadhub.start(context)
+            if (steam.signedin && steam.owned == true) {
+                downloadhub.start(context)
+            }
         }
     }
 
@@ -174,7 +201,16 @@ private fun appmain(
                     },
                     ontogglenotifs = { want ->
                         if (want && !notifsgranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notiflauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            val perm = Manifest.permission.POST_NOTIFICATIONS
+                            if (notifasked && !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)) {
+                                runCatching {
+                                    val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    context.startActivity(i)
+                                }
+                            } else {
+                                notiflauncher.launch(perm)
+                            }
                         } else {
                             storage.savenotifs(want)
                             settings = settings.copy(notifsenabled = want)
@@ -189,6 +225,7 @@ private fun appmain(
                         settings = settings.copy(cloudsaves = want)
                     },
                     oninstall = {
+                        if (!steam.signedin || steam.owned != true) return@launcherscreen
                         if (!notifsgranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             pendingdownload = true
                             notiflauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -199,18 +236,30 @@ private fun appmain(
                     onpause = { downloadhub.pause(context) },
                     oncancel = { downloadhub.cancel(context) },
                     onplay = {
-                        if (steam.signedin && steam.owned == true && gamefiles.isinstalled(context)) {
-                            context.startActivity(Intent(context, GameActivity::class.java))
+                        if (launching || !steam.signedin || steam.owned != true) return@launcherscreen
+                        launching = true
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { gamefiles.isinstalled(context) }
+                            if (ok) {
+                                context.startActivity(Intent(context, GameActivity::class.java))
+                            } else {
+                                launching = false
+                                withContext(Dispatchers.IO) { downloadhub.refreshinstalled(context) }
+                                snackmessage = text.snackverifyfail
+                            }
                         }
                     },
-                    onverify = { gamefiles.verify(context) },
-                    onuninstall = { downloadhub.uninstall(context) },
+                    onverify = { downloadhub.verifyasync(context) },
+                    onconsumeverify = { downloadhub.consumeverifyresult() },
+                    onuninstall = { cb -> downloadhub.uninstall(context, cb) },
                     onrefreshsteam = { bridge.refreshdata() },
                     onreconnect = { bridge.reconnect() },
                     onsignout = {
-                        downloadhub.pause(context)
+                        downloadhub.cancel(context)
                         bridge.signout()
-                    }
+                    },
+                    snackmessage = snackmessage,
+                    onconsumesnack = { snackmessage = null }
                 )
             }
 

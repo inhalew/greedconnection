@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -44,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,18 +76,21 @@ fun loginscreen(
     onusecode: () -> Unit,
     oncancelguard: () -> Unit
 ) {
-    var mode by remember { mutableIntStateOf(0) }
-    var username by remember { mutableStateOf("") }
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showpassword by remember { mutableStateOf(false) }
 
-    LaunchedEffect(mode) {
-        onclearerror()
-        if (mode == 1) onstartqr() else onstopqr()
+    LaunchedEffect(Unit) {
+        if (mode == 1) onstartqr()
     }
 
     DisposableEffect(Unit) {
-        onDispose { onstopqr() }
+        onDispose {
+            password = ""
+            showpassword = false
+            onstopqr()
+        }
     }
 
     val errormsg = errortext(steam.errorkind, steam.errorraw, text)
@@ -154,7 +159,19 @@ fun loginscreen(
             segmentedtabs(
                 items = listOf(text.tabpassword, text.tabqr),
                 selected = mode,
-                onselect = { if (!steam.authbusy) mode = it }
+                onselect = { picked ->
+                    if (!steam.authbusy && picked != mode) {
+                        mode = picked
+                        onclearerror()
+                        if (picked == 1) {
+                            password = ""
+                            showpassword = false
+                            onstartqr()
+                        } else {
+                            onstopqr()
+                        }
+                    }
+                }
             )
 
             if (errormsg != null) {
@@ -189,6 +206,14 @@ fun loginscreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                val dosignin = {
+                    val user = username
+                    val pass = password
+                    password = ""
+                    showpassword = false
+                    onsignin(user, pass)
+                }
+
                 cleanfield(
                     value = password,
                     onvaluechange = {
@@ -200,16 +225,17 @@ fun loginscreen(
                     visualtransformation = if (showpassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardoptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Done
                     ),
                     keyboardactions = KeyboardActions(
-                        onDone = { if (!steam.authbusy) onsignin(username, password) }
+                        onDone = { if (!steam.authbusy) dosignin() }
                     ),
                     trailing = {
                         IconButton(onClick = { showpassword = !showpassword }) {
                             Icon(
                                 imageVector = if (showpassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = null
+                                contentDescription = text.fieldpassword
                             )
                         }
                     }
@@ -218,7 +244,7 @@ fun loginscreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Button(
-                    onClick = { onsignin(username, password) },
+                    onClick = dosignin,
                     enabled = !steam.authbusy,
                     shape = RoundedCornerShape(controlradius),
                     modifier = Modifier
@@ -260,7 +286,16 @@ fun loginscreen(
                         ) {
                             val qr = steam.qrurl
                             if (qr != null) {
-                                qrview(url = qr, modifier = Modifier.fillMaxSize())
+                                if (qr.startsWith("https://s.team/")) {
+                                    qrview(url = qr, modifier = Modifier.fillMaxSize())
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
                             } else if (steam.qrloading || steam.authbusy) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.5.dp,
@@ -401,6 +436,7 @@ private fun guarddialog(
                             iserror = iswrong,
                             keyboardoptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false,
                                 imeAction = ImeAction.Done
                             ),
                             keyboardactions = KeyboardActions(

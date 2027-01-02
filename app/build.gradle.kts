@@ -1,8 +1,20 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val keyprops = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val relstore = keyprops.getProperty("storeFile") ?: System.getenv("GREED_KEYSTORE")
+val relpass = keyprops.getProperty("storePassword") ?: System.getenv("GREED_KEYSTORE_PASS")
+val relalias = keyprops.getProperty("keyAlias") ?: System.getenv("GREED_KEY_ALIAS")
+val relkeypass = keyprops.getProperty("keyPassword") ?: System.getenv("GREED_KEY_PASS")
+val hasrelsign = !relstore.isNullOrBlank() && !relpass.isNullOrBlank() && !relalias.isNullOrBlank() && !relkeypass.isNullOrBlank()
 
 android {
     namespace = "com.greedconnection"
@@ -22,11 +34,22 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasrelsign) {
+            create("release") {
+                storeFile = rootProject.file(relstore!!)
+                storePassword = relpass
+                keyAlias = relalias
+                keyPassword = relkeypass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasrelsign) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguardrules.pro"

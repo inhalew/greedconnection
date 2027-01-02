@@ -8,8 +8,13 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.Log
 import android.webkit.JavascriptInterface
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.security.SecureRandom
+import java.util.Locale
 
 class webbridge(
     private val context: Context,
@@ -20,34 +25,45 @@ class webbridge(
     private val onachievement: (String) -> Unit,
     private val onhaptic: () -> Unit
 ) {
-    private fun resolvefile(raw: String): File? {
-        val norm = raw.replace('\\', '/')
-        if (norm.startsWith("/asar/") || norm == "/asar") return null
-        val rel = when {
-            norm.startsWith("/game/") -> norm.removePrefix("/game/")
-            norm.startsWith("./") -> norm.removePrefix("./")
-            norm.startsWith("/") -> norm.trimStart('/')
-            else -> norm
-        }
-        val safe = rel.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/")
-        if (safe.isEmpty()) return savedir
-        return File(savedir, safe)
+    @Volatile private var lastopenurl = 0L
+
+    private fun resolvefile(raw: String?): File? {
+        if (raw.isNullOrEmpty() || raw.indexOf('\u0000') >= 0) return null
+        var norm = raw.replace('\\', '/')
+        while (norm.startsWith("/")) norm = norm.substring(1)
+        while (norm.startsWith("./")) norm = norm.substring(2)
+        val lower = norm.lowercase(Locale.ROOT)
+        if (lower == "asar" || lower.startsWith("asar/")) return null
+        val rel = if (lower.startsWith("game/")) norm.substring(5) else norm
+        val segs = rel.split('/')
+        if (segs.any { it == ".." }) return null
+        val safe = segs.filter { it.isNotEmpty() && it != "." }.joinToString("/")
+        if (safe.isEmpty()) return null
+        return runCatching {
+            val base = savedir.canonicalFile
+            val target = File(base, safe).canonicalFile
+            if (!target.toPath().startsWith(base.toPath()) || target == base) null else target
+        }.getOrNull()
     }
 
-    private fun asarpath(raw: String): String? {
-        val norm = raw.replace('\\', '/')
-        if (norm.contains("_storage")) return null
+    private fun asarpath(raw: String?): String? {
+        if (raw.isNullOrEmpty() || raw.indexOf('\u0000') >= 0) return null
+        var norm = raw.replace('\\', '/')
+        while (norm.startsWith("/")) norm = norm.substring(1)
+        while (norm.startsWith("./")) norm = norm.substring(2)
+        val lower = norm.lowercase(Locale.ROOT)
         val stripped = when {
-            norm.startsWith("/asar/") -> norm.removePrefix("/asar/")
-            norm.startsWith("/game/") -> norm.removePrefix("/game/")
+            lower.startsWith("asar/") -> norm.substring(5)
+            lower.startsWith("game/") -> norm.substring(5)
             else -> norm
         }
         val candidate = reader.normalize(stripped)
+        if (candidate.isEmpty() || candidate.lowercase(Locale.ROOT).contains("_storage")) return null
         return if (reader.exists(candidate)) candidate else null
     }
 
     @JavascriptInterface
-    fun existFile(path: String): Boolean {
+    fun existFile(path: String?): Boolean {
         val ap = asarpath(path)
         if (ap != null) return true
         val f = resolvefile(path) ?: return false
@@ -55,7 +71,7 @@ class webbridge(
     }
 
     @JavascriptInterface
-    fun makeDir(path: String) {
+    fun makeDir(path: String?) {
         val f = resolvefile(path) ?: return
         synchronized(gamefiles.savelock) {
             if (!f.exists()) f.mkdirs()
@@ -63,54 +79,70 @@ class webbridge(
     }
 
     @JavascriptInterface
-    fun writeFile(path: String, value: String) {
+    fun writeFile(path: String?, value: String?) {
+        if (value == null || value.length > maxsavebytes) return
         val f = resolvefile(path) ?: return
+        var wrote = false
         synchronized(gamefiles.savelock) {
-            val parent = f.parentFile
-            parent?.mkdirs()
-            val tmp = File(parent ?: savedir, "${f.name}.tmp")
+            if (f.isDirectory) return
+            val parent = f.parentFile ?: return
+            parent.mkdirs()
+            val tmp = File(parent, "${f.name}.tmp")
             runCatching {
-                tmp.writeText(value, Charsets.UTF_8)
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(value.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    fos.fd.sync()
+                }
                 if (!tmp.renameTo(f)) {
                     tmp.copyTo(f, overwrite = true)
                     tmp.delete()
                 }
-            }.onFailure {
+                wrote = true
+            }.onFailure { t ->
                 tmp.delete()
+                Log.w("greedweb", "writeFile failed: ${t.javaClass.simpleName}")
             }
         }
-        if (f.name.endsWith(".sav", ignoreCase = true)) {
+        if (wrote && f.name.endsWith(".sav", ignoreCase = true)) {
             steam.synccloudup(savedir, immediate = false)
         }
     }
 
     @JavascriptInterface
-    fun readFile(path: String): String {
+    fun readFile(path: String?): String {
         val ap = asarpath(path)
         if (ap != null) return reader.readtext(ap).orEmpty()
         val f = resolvefile(path) ?: return ""
         return synchronized(gamefiles.savelock) {
-            if (!f.exists() || !f.isFile) ""
+            if (!f.exists() || !f.isFile || f.length() > maxsavebytes.toLong()) ""
             else runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("")
         }
     }
 
     @JavascriptInterface
-    fun rm(path: String) {
+    fun rm(path: String?) {
         val f = resolvefile(path) ?: return
         if (f == savedir) return
-        synchronized(gamefiles.savelock) {
+        val deleted = synchronized(gamefiles.savelock) {
             f.deleteRecursively()
+        }
+        if (deleted && f.name.endsWith(".sav", ignoreCase = true)) {
+            steam.synccloudup(savedir, immediate = false)
         }
     }
 
     @JavascriptInterface
-    fun savePhoto(dataurl: String): String {
+    fun savePhoto(dataurl: String?): String {
+        if (dataurl.isNullOrEmpty() || dataurl.length > maxphotob64) return ""
+        if (!dataurl.startsWith("data:image/png;base64,", ignoreCase = true)) return ""
         return runCatching {
             val b64 = dataurl.substringAfter("base64,", "")
             if (b64.isEmpty()) return ""
             val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val filename = "devilconnection-${System.currentTimeMillis()}.png"
+            if (bytes.size < 8 || !ispng(bytes)) return ""
+            val suffix = (SecureRandom().nextInt() and 0xFFFF).toString(16).padStart(4, '0')
+            val filename = "devilconnection-${System.currentTimeMillis()}-$suffix.png"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, filename)
@@ -134,17 +166,39 @@ class webbridge(
             } else {
                 val dir = File(savedir, "photos").apply { mkdirs() }
                 val out = File(dir, filename)
-                out.writeBytes(bytes)
+                val tmp = File(dir, "$filename.tmp")
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+                if (!tmp.renameTo(out)) {
+                    tmp.copyTo(out, overwrite = true)
+                    tmp.delete()
+                }
                 out.absolutePath
             }
         }.getOrDefault("")
     }
 
+    private fun ispng(bytes: ByteArray): Boolean {
+        val sig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        for (i in sig.indices) {
+            if (bytes[i] != sig[i]) return false
+        }
+        return true
+    }
+
     @JavascriptInterface
-    fun openUrl(url: String) {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+    fun openUrl(url: String?) {
+        if (url.isNullOrBlank() || url.length > 2048 || url.any { it.code < 32 }) return
+        val now = System.currentTimeMillis()
+        if (now - lastopenurl < 1000L) return
+        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank()) return
+        lastopenurl = now
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, parsed)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }
@@ -157,8 +211,9 @@ class webbridge(
     fun isOwned(): Boolean = steam.state.value.signedin && steam.state.value.owned == true
 
     @JavascriptInterface
-    fun activateAchievement(name: String) {
-        if (name.isBlank()) return
+    fun activateAchievement(name: String?) {
+        if (name.isNullOrBlank() || name.length > 128 || !achnameregex.matches(name)) return
+        if (!isOwned()) return
         steam.unlockachievement(name)
         onachievement(name)
     }
@@ -173,12 +228,16 @@ class webbridge(
         onhaptic()
     }
 
-    fun injectshim(html: String, settings: usersettings): String {
-        val aspect = settings.aspect.key
-        val scale = settings.scalepercent / 100f
-        val resfactor = settings.resolution.factor
-        val memsaver = settings.memorysaver
-        val gestures = settings.touchgestures
+    fun injectshim(html: String, settings: usersettings, servertoken: String): String {
+        val cfgjson = JSONObject()
+            .put("aspect", settings.aspect.key)
+            .put("scale", settings.scalepercent / 100.0)
+            .put("res", settings.resolution.factor.toDouble())
+            .put("mem", settings.memorysaver)
+            .put("gestures", settings.touchgestures)
+            .put("tok", servertoken)
+            .toString()
+            .replace("</", "<\\/")
         val shim = """
 <style>
 html,body{background:#000!important;width:100vw;height:100vh;margin:0;padding:0;overflow:hidden;overscroll-behavior:none;touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;}
@@ -190,9 +249,17 @@ video::-webkit-media-controls,video::-webkit-media-controls-enclosure,video::-we
 <script>
 (function(){
 var b=window.greednative;
-var cfg={aspect:"$aspect",scale:$scale,res:$resfactor,mem:$memsaver,gestures:$gestures};
+var cfg=$cfgjson;
 var audioctxs=[];
 function safeasync(p){if(p&&p.catch)p.catch(function(){});}
+function cssesc(s){
+var str=String(s==null?"":s);
+if(window.CSS&&window.CSS.escape)return window.CSS.escape(str);
+return str.replace(/([^a-zA-Z0-9_-])/g,"\\${'$'}1");
+}
+function cssurl(u){
+return 'url("'+String(u==null?"":u).replace(/["\\\r\n]/g,"")+'")';
+}
 function wrapctx(name){
 var Orig=window[name];
 if(!Orig||Orig.greedwrapped)return;
@@ -220,8 +287,12 @@ if(pause)safeasync(window.Howler.ctx.suspend());else safeasync(window.Howler.ctx
 }
 var els=document.querySelectorAll("audio,video");
 for(var j=0;j<els.length;j++){
-if(pause){els[j].greedwasplaying=!els[j].paused;els[j].pause();}
-else if(els[j].greedwasplaying){els[j].greedwasplaying=false;safeasync(els[j].play());}
+if(pause){
+if(!els[j].paused){els[j].greedwasplaying=true;els[j].pause();}
+}else if(els[j].greedwasplaying){
+els[j].greedwasplaying=false;
+safeasync(els[j].play());
+}
 }
 }catch(e){}
 };
@@ -251,12 +322,14 @@ els[j].load();
 }catch(e){}
 };
 function torel(p){
-var s=String(p||"").replace(/\\/g,"/");
+if(p==null)return "/"+cfg.tok+"/";
+var s=String(p).replace(/\\/g,"/");
 if(s.indexOf("/asar/")===0)s=s.slice(6);
 else if(s.indexOf("/game/")===0)s=s.slice(6);
 while(s.indexOf("/")===0)s=s.slice(1);
 while(s.indexOf("./")===0)s=s.slice(2);
-return "/"+s;
+var segs=s.split("/").filter(function(x){return x.length>0;}).map(function(x){return encodeURIComponent(x);});
+return "/"+cfg.tok+"/"+segs.join("/");
 }
 window.api={
 returnProcess:function(){return{platform:"linux",execPath:"/game/DevilConnection"};},
@@ -265,20 +338,20 @@ returnSingleInstanceLock:function(){return Promise.resolve(true);},
 quit:function(){b.quit();return Promise.resolve();},
 returnAppPath:function(){return"/game";},
 returnRelativePath:function(a,c){return Promise.resolve(c||"");},
-existFile:function(p){return b.existFile(String(p));},
-makeDir:function(p){b.makeDir(String(p));},
-writeFile:function(p,v){b.writeFile(String(p),String(v));},
-writeFileEnc:function(p,v){b.writeFile(String(p),String(v));},
-readFile:function(p){return b.readFile(String(p));},
-readFileDec:function(p){return b.readFile(String(p));},
+existFile:function(p){return p==null?false:b.existFile(String(p));},
+makeDir:function(p){if(p!=null)b.makeDir(String(p));},
+writeFile:function(p,v){if(p!=null)b.writeFile(String(p),v==null?"":String(v));},
+writeFileEnc:function(p,v){if(p!=null)b.writeFile(String(p),v==null?"":String(v));},
+readFile:function(p){return p==null?"":b.readFile(String(p));},
+readFileDec:function(p){return p==null?"":b.readFile(String(p));},
 readFileBin:function(p){return fetch(torel(p)).then(function(r){if(!r.ok)throw new Error("missing "+p);return r.arrayBuffer();}).then(function(ab){return new Uint8Array(ab);});},
-rm:function(p){b.rm(String(p));},
-unlink:function(p){b.rm(String(p));},
-saveFile:function(param){var u=param&&param.dataUrl?param.dataUrl:"";return Promise.resolve(b.savePhoto(u));},
+rm:function(p){if(p!=null)b.rm(String(p));},
+unlink:function(p){if(p!=null)b.rm(String(p));},
+saveFile:function(param){var u=param&&typeof param.dataUrl==="string"?param.dataUrl:"";return Promise.resolve(b.savePhoto(u));},
 showDialog:function(opt){return Promise.resolve(window.confirm((opt&&opt.message)||"")?0:1);},
 setFullScreen:function(){return Promise.resolve();},
 applyPatch:function(){return Promise.resolve(false);},
-openWebPage:function(u){b.openUrl(String(u));return Promise.resolve();},
+openWebPage:function(u){if(typeof u==="string")b.openUrl(u);return Promise.resolve();},
 readSubDir:function(){return Promise.resolve([]);},
 toggleDevTools:function(){return Promise.resolve();},
 isMuteAudio:function(){return Promise.resolve();},
@@ -286,7 +359,7 @@ captureWindow:function(){return Promise.resolve("");},
 registerHotKey:function(){return Promise.resolve();},
 getSaveKey:function(){return b.getSaveKey();},
 isAppActivated:function(){return Promise.resolve(b.isOwned());},
-activateAchievement:function(n){b.activateAchievement(String(n));return Promise.resolve();},
+activateAchievement:function(n){if(n!=null)b.activateAchievement(String(n));return Promise.resolve();},
 triggerScreenshot:function(){return Promise.resolve();},
 log:function(){return Promise.resolve();}
 };
@@ -400,7 +473,7 @@ var ap=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag
 for(var i=0;i<names.length;i++){
 var nm=names[i];
 if(ap&&ap.played)delete ap.played[nm];
-${'$'}("#tyrano_base").find("canvas."+nm).each(function(){
+${'$'}("#tyrano_base").find("canvas."+cssesc(nm)).each(function(){
 this.setAttribute("data-greedfreed","1");
 clearapngtimers(this);
 ${'$'}(this).stop(true,false).remove();
@@ -435,6 +508,10 @@ var s=cfg.res<0.99?cfg.res:1;
 var imgs=rev?apng.images.slice().reverse():apng.images;
 var dls=rev?apng.delays.slice().reverse():apng.delays;
 var ctx=canvas.getContext("2d");
+if(!ctx){
+if(onfin)onfin();
+return;
+}
 var timers=[];
 canvas.greedtimers=timers;
 var acc=0;
@@ -482,15 +559,18 @@ return new Promise(function(res){
 var w=new Worker("./tyrano/libs/apng.js");
 w.onmessage=function(e){
 w.terminate();
-var frames=e.data.frames;
-var delays=e.data.delays;
+try{
+var frames=e.data&&Array.isArray(e.data.frames)?e.data.frames:null;
+var delays=e.data&&Array.isArray(e.data.delays)?e.data.delays:[];
+if(!frames){res();return;}
 Promise.all(frames.map(function(fr){return decodeframe(fr.blob);})).then(function(images){
 self.apngs[item.name]={images:images,delays:delays};
 res();
 }).catch(function(){res();});
+}catch(err){res();}
 };
 w.onerror=function(){w.terminate();res();};
-w.postMessage(buf);
+w.postMessage(buf,[buf]);
 });
 }).catch(function(){}).then(next);
 }
@@ -514,7 +594,7 @@ var folder=pm.folder||"image";
 var url="";
 if(pm.graphic){
 url="./data/"+folder+"/"+pm.graphic;
-el.css("background-image","url("+url+")");
+el.css("background-image",cssurl(url));
 }
 el.css("mix-blend-mode",pm.mode);
 if(!pm.graphic&&(parseInt(pm.time)||0)<=50)el.attr("data-greedflash","1");
@@ -545,7 +625,7 @@ mt.free_layermode.greedhooked=true;
 mt.free_layermode.start=function(pm){
 this.kag.ftag.hideNextImg();
 var that=this;
-var list=pm.name?${'$'}(".layer_blend_"+pm.name):${'$'}(".blendlayer");
+var list=pm.name?${'$'}(".layer_blend_"+cssesc(pm.name)):${'$'}(".blendlayer");
 var cnt=list.length;
 var n=0;
 if(cnt>0){
@@ -585,7 +665,7 @@ v.greederr=true;
 v.addEventListener("error",function(){
 ${'$'}(v).remove();
 if(pm.wait==="true")window.TYRANO.kag.ftag.nextOrder();
-});
+},{once:true});
 }
 return res;
 };
@@ -601,20 +681,24 @@ var layer=pm.mode?"fix":pm.layer;
 var targetlayer=this.kag.layer.getLayer(layer,pm.page);
 var autofree=(pm.free===true||pm.free==="true");
 var fukipop=(pm.name==="debi_fuki_show"||pm.name==="kupya_fuki_show"||pm.name==="kupya_fuki2_show"||pm.name==="kupya_fuki3_show");
-${'$'}("#tyrano_base").find("canvas."+pm.name+"[data-greedfreed='1']").each(function(){
+var escname=cssesc(pm.name);
+${'$'}("#tyrano_base").find("canvas."+escname+"[data-greedfreed='1']").each(function(){
 clearapngtimers(this);
 ${'$'}(this).stop(true,false).remove();
 });
-var existing=targetlayer.find("canvas."+pm.name);
+var existing=targetlayer.find("canvas."+escname);
 if(!this.kag.dc.apng.played[pm.name]||this.kag.dc.apng.played[pm.name].layer!==layer||existing.length===0){
-${'$'}("#tyrano_base").find("canvas."+pm.name).each(function(){
+${'$'}("#tyrano_base").find("canvas."+escname).each(function(){
 clearapngtimers(this);
 ${'$'}(this).stop(true,false).remove();
 });
-var tag='<canvas class="'+pm.name+'" width="'+this.kag.config.scWidth+'" height="'+this.kag.config.scHeight+'">';
-targetlayer.append(tag);
+var newc=document.createElement("canvas");
+newc.className=String(pm.name||"");
+newc.width=Number(this.kag.config.scWidth)||1280;
+newc.height=Number(this.kag.config.scHeight)||960;
+targetlayer.append(newc);
 }
-var canvas=targetlayer.find("canvas."+pm.name).last();
+var canvas=targetlayer.find("canvas."+escname).last();
 canvas.removeAttr("data-greedfreed").stop(true,false).show();
 canvas.css("position","absolute").css("z-index",pm.mode?1000000:pm.zindex);
 if(pm.mode)canvas.css("mix-blend-mode",pm.mode);
@@ -679,7 +763,7 @@ var that=this;
 var stopflag=(pm.stop===true||pm.stop==="true");
 var waitflag=(pm.wait===true||pm.wait==="true");
 var dur=that.kag.stat.is_skip?0:(parseInt(pm.time)||0);
-var list=${'$'}("#tyrano_base").find("canvas."+pm.name);
+var list=${'$'}("#tyrano_base").find("canvas."+cssesc(pm.name));
 delete this.kag.dc.apng.played[pm.name];
 if(!list.length){
 if(!stopflag)this.kag.ftag.nextOrder();
@@ -757,7 +841,9 @@ kl.setLayerHtml.greedhooked=true;
 }
 }
 document.addEventListener("DOMContentLoaded",patchtap,true);
+var hookticks=0;
 var hooktimer=setInterval(function(){
+hookticks++;
 hookengine();
 var mt=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag;
 var kl=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.layer;
@@ -766,7 +852,7 @@ var apngtagok=mt&&mt.play_apng&&mt.play_apng.greedhooked&&mt.free_apng&&mt.free_
 var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked);
 var layerok=kl&&kl.setLayerHtml&&kl.setLayerHtml.greedhooked;
 var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&mt&&mt.tap_effect_start;
-if(blendok&&apngtagok&&apngok&&layerok&&tapok){
+if((blendok&&apngtagok&&apngok&&layerok&&tapok)||hookticks>=1200){
 clearInterval(hooktimer);
 }
 },100);
@@ -861,10 +947,18 @@ window.addEventListener("orientationchange",function(){setTimeout(function(){win
 })();
 </script>
 """.trimIndent()
-        val idx = html.indexOf("<head>", ignoreCase = true)
-        if (idx >= 0) {
-            return html.substring(0, idx + 6) + "\n" + shim + "\n" + html.substring(idx + 6)
+        val headmatch = headregex.find(html)
+        if (headmatch != null) {
+            val pos = headmatch.range.last + 1
+            return html.substring(0, pos) + "\n" + shim + "\n" + html.substring(pos)
         }
         return shim + "\n" + html
+    }
+
+    companion object {
+        private const val maxsavebytes = 32 * 1024 * 1024
+        private const val maxphotob64 = 24 * 1024 * 1024
+        private val achnameregex = Regex("^[A-Za-z0-9_.-]+$")
+        private val headregex = Regex("<head(\\s[^>]*)?>", RegexOption.IGNORE_CASE)
     }
 }

@@ -33,8 +33,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +44,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +59,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
+import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -177,27 +184,53 @@ fun segmentedtabs(
 
 @Composable
 fun qrview(url: String, modifier: Modifier = Modifier) {
-    val matrix = remember(url) {
-        runCatching {
-            QRCodeWriter().encode(
-                url,
-                BarcodeFormat.QR_CODE,
-                0,
-                0,
-                mapOf(EncodeHintType.MARGIN to 0)
+    val state by produceState<Pair<Boolean, BitMatrix?>>(initialValue = false to null, key1 = url) {
+        value = false to null
+        val encoded = withContext(Dispatchers.Default) {
+            runCatching {
+                QRCodeWriter().encode(
+                    url,
+                    BarcodeFormat.QR_CODE,
+                    0,
+                    0,
+                    mapOf(EncodeHintType.MARGIN to 0)
+                )
+            }.getOrNull()
+        }
+        value = true to encoded
+    }
+    val done = state.first
+    val matrix = state.second
+    if (!done) {
+        Box(contentAlignment = Alignment.Center, modifier = modifier) {
+            CircularProgressIndicator(
+                strokeWidth = 2.5.dp,
+                color = Color(0xFF3A364E),
+                modifier = Modifier.size(28.dp)
             )
-        }.getOrNull()
+        }
+        return
+    }
+    if (matrix == null) {
+        Box(contentAlignment = Alignment.Center, modifier = modifier) {
+            Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        return
     }
     Canvas(modifier = modifier) {
-        val m = matrix ?: return@Canvas
-        val cols = m.width
-        val rows = m.height
+        val cols = matrix.width
+        val rows = matrix.height
         val cellw = size.width / cols
         val cellh = size.height / rows
         val ink = Color(0xFF14131A)
         for (y in 0 until rows) {
             for (x in 0 until cols) {
-                if (m[x, y]) {
+                if (matrix[x, y]) {
                     drawRect(
                         color = ink,
                         topLeft = Offset(x * cellw, y * cellh),

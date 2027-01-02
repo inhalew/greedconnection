@@ -14,9 +14,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -28,6 +31,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,12 +53,22 @@ class GameActivity : ComponentActivity() {
     private var playingactive = false
     private var usecutout = true
     private var audiostopped = false
+    private var activesteamid = 0L
 
     private fun clearactivedialog() {
         activedialog?.dismiss()
         activedialog = null
         pendingjsresult?.cancel()
         pendingjsresult = null
+    }
+
+    private fun clearcustomview() {
+        val view = customview
+        val cb = customcallback
+        customview = null
+        customcallback = null
+        if (view != null) rootcontainer?.removeView(view)
+        runCatching { cb?.onCustomViewHidden() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,6 +86,7 @@ class GameActivity : ComponentActivity() {
             finish()
             return
         }
+        activesteamid = app.steam.state.value.steamid
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -94,7 +109,7 @@ class GameActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (customview != null) {
-                    customcallback?.onCustomViewHidden()
+                    clearcustomview()
                     return
                 }
                 showexitdialog()
@@ -102,7 +117,7 @@ class GameActivity : ComponentActivity() {
         })
 
         scope.launch {
-            val savedir = gamefiles.savedir(applicationContext)
+            val savedir = gamefiles.savedir(applicationContext, activesteamid)
             val reader = withContext(Dispatchers.IO) {
                 withTimeoutOrNull(6000L) { app.steam.syncclouddown(savedir) }
                 runCatching { asarreader(gamefiles.asarfile(applicationContext)) }.getOrNull()
@@ -160,8 +175,9 @@ class GameActivity : ComponentActivity() {
             }
         )
 
-        val srv = asarserver(reader) { html -> bridge.injectshim(html, prefs) }
+        val srv = asarserver(reader) { html, tok -> bridge.injectshim(html, prefs, tok) }
         server = srv
+        val allowedprefix = "http://127.0.0.1:${srv.port}/${srv.token}/"
 
         val wv = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -186,6 +202,7 @@ class GameActivity : ComponentActivity() {
                 displayZoomControls = false
                 allowFileAccess = false
                 allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 cacheMode = WebSettings.LOAD_NO_CACHE
                 userAgentString = "$userAgentString Electron/38.4.0"
             }
@@ -195,8 +212,42 @@ class GameActivity : ComponentActivity() {
                     spinner.visibility = View.GONE
                 }
 
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val target = request.url.toString()
+                    if (target == "about:blank" || target.startsWith(allowedprefix)) {
+                        return false
+                    }
+                    if (request.isForMainFrame && request.url.scheme.equals("https", ignoreCase = true)) {
+                        bridge.openUrl(target)
+                    }
+                    return true
+                }
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val target = request.url.toString()
+                    if (target == "about:blank" ||
+                        target.startsWith(allowedprefix) ||
+                        target.startsWith("data:") ||
+                        target.startsWith("blob:")
+                    ) {
+                        return null
+                    }
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                }
+
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    if (!isFinishing) finish()
+                    Log.w("greedweb", "renderer gone crash=${detail.didCrash()}")
+                    audiostopped = true
+                    webview = null
+                    rootcontainer?.removeView(view)
+                    runCatching {
+                        view.removeJavascriptInterface("greednative")
+                        view.destroy()
+                    }
+                    if (!isFinishing) {
+                        Toast.makeText(applicationContext, "Game renderer stopped", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
                     return true
                 }
             }
@@ -218,7 +269,7 @@ class GameActivity : ComponentActivity() {
                     clearactivedialog()
                     pendingjsresult = result
                     activedialog = AlertDialog.Builder(this@GameActivity)
-                        .setMessage(message)
+                        .setMessage(message.take(1000))
                         .setPositiveButton("OK") { dialog, which ->
                             pendingjsresult = null
                             dialog.dismiss()
@@ -240,7 +291,7 @@ class GameActivity : ComponentActivity() {
                     clearactivedialog()
                     pendingjsresult = result
                     activedialog = AlertDialog.Builder(this@GameActivity)
-                        .setMessage(message)
+                        .setMessage(message.take(1000))
                         .setPositiveButton("OK") { dialog, which ->
                             pendingjsresult = null
                             dialog.dismiss()
@@ -259,17 +310,26 @@ class GameActivity : ComponentActivity() {
                     return true
                 }
 
+                override fun onJsPrompt(
+                    view: WebView,
+                    url: String,
+                    message: String,
+                    defaultValue: String,
+                    result: JsPromptResult
+                ): Boolean {
+                    result.cancel()
+                    return true
+                }
+
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                    clearcustomview()
                     customview = view
                     customcallback = callback
                     root.addView(view)
                 }
 
                 override fun onHideCustomView() {
-                    customview?.let { root.removeView(it) }
-                    customview = null
-                    customcallback?.onCustomViewHidden()
-                    customcallback = null
+                    clearcustomview()
                 }
             }
         }
@@ -278,7 +338,7 @@ class GameActivity : ComponentActivity() {
         root.addView(wv, 0)
         wv.resumeTimers()
         wv.onResume()
-        wv.loadUrl("http://127.0.0.1:${srv.port}/index.html")
+        wv.loadUrl("${allowedprefix}index.html")
     }
 
     private fun showexitdialog() {
@@ -301,11 +361,13 @@ class GameActivity : ComponentActivity() {
     private fun applyimmersive() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode = if (usecutout) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = if (usecutout) {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             } else {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
             }
+            window.attributes = lp
         }
         val ctrl = WindowInsetsControllerCompat(window, window.decorView)
         ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -355,11 +417,12 @@ class GameActivity : ComponentActivity() {
 
     override fun onDestroy() {
         clearactivedialog()
+        clearcustomview()
         scope.cancel()
         val app = application as App
         if (playingactive) {
             app.steam.setplaying(false)
-            app.steam.synccloudup(gamefiles.savedir(applicationContext), immediate = true)
+            app.steam.synccloudup(gamefiles.savedir(applicationContext, activesteamid), immediate = true)
         }
         stopaudio()
         webview?.let { wv ->
