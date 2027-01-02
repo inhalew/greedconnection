@@ -548,7 +548,7 @@ if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.tmp){
 window.TYRANO.kag.tmp.base_scale=basescale;
 }
 var base=document.querySelector(".tyrano_base");
-if(!base)return;
+if(!base||!document.getElementById("root_layer_game"))return;
 var sc=document.getElementById("scale_container");
 if(!sc){
 if(window.$)$(".tyrano_base").wrapInner('<div id="scale_container">');
@@ -644,11 +644,9 @@ dropcanvas(this);
 });
 }
 }
-var apngworkerpool=[];
-var apngidletimer=0;
 var apngactiveworkers=0;
 var apngwaiters=[];
-var apngbudget=256*1024*1024;
+var apngbudget=384*1024*1024;
 function apngbytes(imgs){
 if(!Array.isArray(imgs))return 0;
 var tot=0;
@@ -688,12 +686,6 @@ total-=list[m].b;
 ent.greedbytes=0;
 }
 }
-function drainapngpool(){
-apngidletimer=0;
-while(apngworkerpool.length){
-try{apngworkerpool.pop().terminate();}catch(e){}
-}
-}
 function acquireapngslot(){
 if(apngactiveworkers<2){
 apngactiveworkers++;
@@ -709,24 +701,6 @@ next();
 apngactiveworkers=Math.max(0,apngactiveworkers-1);
 }
 }
-function acquireapngworker(){
-if(apngidletimer){clearTimeout(apngidletimer);apngidletimer=0;}
-if(apngworkerpool.length)return apngworkerpool.pop();
-return new Worker("./tyrano/libs/apng.js");
-}
-function releaseapngworker(w){
-if(!w)return;
-w.onmessage=null;
-w.onerror=null;
-w.onmessageerror=null;
-if(apngworkerpool.length<2){
-apngworkerpool.push(w);
-if(apngidletimer)clearTimeout(apngidletimer);
-apngidletimer=setTimeout(drainapngpool,8000);
-}else{
-try{w.terminate();}catch(e){}
-}
-}
 function decodeapngbuffer(buf){
 if(typeof window.Worker!=="function"){
 if(typeof window.loadAPNG==="function")return window.loadAPNG(new Blob([buf]));
@@ -736,47 +710,53 @@ return acquireapngslot().then(function(){
 return new Promise(function(res){
 var w;
 try{
-w=acquireapngworker();
+w=new Worker("./tyrano/libs/apng.js");
 }catch(err){
 releaseapngslot();
 res(null);
 return;
 }
 var settled=false;
-function finish(val,killworker){
+function finish(val){
 if(settled)return;
 settled=true;
 clearTimeout(to);
-if(killworker){
+w.onmessage=null;
+w.onerror=null;
+w.onmessageerror=null;
 try{w.terminate();}catch(e){}
-}else{
-releaseapngworker(w);
-}
 releaseapngslot();
 res(val);
 }
-var to=setTimeout(function(){finish(null,true);},20000);
+var to=setTimeout(function(){finish(null);},20000);
 w.onmessage=function(e){
 if(settled)return;
 try{
 var frames=e.data&&Array.isArray(e.data.frames)?e.data.frames:null;
 var delays=e.data&&Array.isArray(e.data.delays)?e.data.delays:[];
-if(!frames){finish(null,true);return;}
+if(!frames){finish(null);return;}
 settled=true;
 clearTimeout(to);
-releaseapngworker(w);
+w.onmessage=null;
+w.onerror=null;
+w.onmessageerror=null;
+try{w.terminate();}catch(err){}
 releaseapngslot();
 decodeframes(frames).then(function(images){
 res({images:images,delays:delays,greedbytes:apngbytes(images),greedused:Date.now()});
 }).catch(function(){res(null);});
-}catch(err){finish(null,true);}
+}catch(err){finish(null);}
 };
-w.onerror=function(){finish(null,true);};
-w.onmessageerror=function(){finish(null,true);};
+w.onerror=function(){finish(null);};
+w.onmessageerror=function(){finish(null);};
 try{
-w.postMessage(buf,[buf]);
+if(buf&&buf.buffer instanceof ArrayBuffer&&buf.byteOffset===0&&buf.byteLength===buf.buffer.byteLength){
+w.postMessage(buf,[buf.buffer]);
+}else{
+w.postMessage(buf);
+}
 }catch(err){
-finish(null,true);
+finish(null);
 }
 });
 });
@@ -833,7 +813,7 @@ window.tyrano.base._fitBaseSize=function(w,h){
 setTimeout(function(){applylayout(w,h);},60);
 };
 var kc=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.config;
-if(kc&&kc.scWidth&&kc.scHeight){
+if(kc&&kc.scWidth&&kc.scHeight&&document.getElementById("scale_container")){
 applylayout(Number(kc.scWidth),Number(kc.scHeight));
 }
 }
@@ -1266,12 +1246,10 @@ kl.setLayerHtml.greedhooked=true;
 }
 }
 }
-document.addEventListener("DOMContentLoaded",function(){
-patchtap();
-schedulehook();
-},true);
 var hookticks=0;
+var hooktid=0;
 function schedulehook(){
+hooktid=0;
 hookticks++;
 hookengine();
 var mt=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag;
@@ -1285,10 +1263,15 @@ var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&wi
 var layerok=kl&&kl.setLayerHtml&&kl.setLayerHtml.greedhooked&&kl.greedgethook;
 var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&window.${'$'}.fn&&window.${'$'}.fn.remove&&window.${'$'}.fn.remove.greedhooked;
 if(!(baseok&&playok&&loadok&&blendok&&apngtagok&&apngok&&layerok&&tapok)&&hookticks<280){
-setTimeout(schedulehook,hookticks<50?100:500);
+hooktid=setTimeout(schedulehook,hookticks<50?100:500);
 }
 }
-setTimeout(schedulehook,0);
+document.addEventListener("DOMContentLoaded",function(){
+patchtap();
+if(hooktid){clearTimeout(hooktid);hooktid=0;}
+schedulehook();
+},true);
+hooktid=setTimeout(schedulehook,0);
 function unlockaudio(){
 try{
 if(window.Howler&&window.Howler.ctx&&window.Howler.ctx.state==="suspended")window.Howler.ctx.resume();
