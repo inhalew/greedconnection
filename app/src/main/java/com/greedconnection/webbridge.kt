@@ -1,5 +1,6 @@
 package com.greedconnection
 
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -260,6 +261,19 @@ class webbridge(
         onhaptic()
     }
 
+    private fun apngcachebudget(): Long {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        val total = if (am != null) {
+            am.getMemoryInfo(info)
+            info.totalMem
+        } else {
+            0L
+        }
+        if (total <= 0L) return 1024L * 1024L * 1024L
+        return (total * 18L / 100L).coerceIn(512L * 1024L * 1024L, 2048L * 1024L * 1024L)
+    }
+
     fun injectshim(html: String, settings: usersettings, servertoken: String): String {
         val cfgjson = JSONObject()
             .put("aspect", settings.aspect.key)
@@ -268,6 +282,7 @@ class webbridge(
             .put("mem", settings.memorysaver)
             .put("gestures", settings.touchgestures)
             .put("tok", servertoken)
+            .put("budget", apngcachebudget())
             .toString()
             .replace("</", "<\\/")
         val shim = """
@@ -646,7 +661,7 @@ dropcanvas(this);
 }
 var apngactiveworkers=0;
 var apngwaiters=[];
-var apngbudget=384*1024*1024;
+var apngbudget=cfg.budget||(1024*1024*1024);
 function apngbytes(imgs){
 if(!Array.isArray(imgs))return 0;
 var tot=0;
