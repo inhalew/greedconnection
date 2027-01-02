@@ -14,7 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val googlesans = FontFamily(
+private val googlesans = FontFamily(
     Font(R.font.googlesansregular, FontWeight.Normal),
     Font(R.font.googlesansmedium, FontWeight.Medium),
     Font(R.font.googlesanssemibold, FontWeight.SemiBold),
@@ -25,6 +25,9 @@ val cardradius = 16.dp
 val controlradius = 12.dp
 val outlinewidth = 1.75.dp
 val cardborderwidth = 1.5.dp
+val qrspinnercolor = Color(0xFF3A364E)
+val qrink = 0xFF14131A.toInt()
+val qrpaper = 0xFFFFFFFF.toInt()
 
 private val lightcolors = lightColorScheme(
     primary = Color(0xFF3A364E),

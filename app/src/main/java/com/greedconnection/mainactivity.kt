@@ -38,6 +38,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private fun barstyle(dark: Boolean): SystemBarStyle {
+        return if (dark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val app = application as App
         val initpref = app.storage.loadsettings().theme
@@ -47,11 +55,7 @@ class MainActivity : ComponentActivity() {
             themepref.light -> false
             themepref.system -> sysdark
         }
-        val initstyle = if (initdark) {
-            SystemBarStyle.dark(Color.TRANSPARENT)
-        } else {
-            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-        }
+        val initstyle = barstyle(initdark)
         enableEdgeToEdge(statusBarStyle = initstyle, navigationBarStyle = initstyle)
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -64,11 +68,7 @@ class MainActivity : ComponentActivity() {
                 bridge = app.steam,
                 initdark = initdark,
                 onsystembars = { dark ->
-                    val style = if (dark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    }
+                    val style = barstyle(dark)
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                 },
                 onhideoverlays = { hide ->
@@ -118,7 +118,7 @@ private fun appmain(
     val lifecycleowner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleowner, context) {
-        val obs = LifecycleEventObserver { source, event ->
+        val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 launching = false
                 val nowgranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -315,7 +315,6 @@ private fun appmain(
                 visible = langmenuopen,
                 darktheme = darktheme,
                 current = settings.lang,
-                topoffset = 56,
                 onselect = { picked ->
                     storage.savelang(picked)
                     settings = settings.copy(lang = picked)

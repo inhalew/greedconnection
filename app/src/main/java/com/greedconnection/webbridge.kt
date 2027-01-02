@@ -109,7 +109,6 @@ class webbridge(
     fun writeFile(path: String?, value: String?) {
         if (value == null || !utf8withinlimit(value, maxsavebytes)) return
         val bytes = value.toByteArray(Charsets.UTF_8)
-        if (bytes.size > maxsavebytes) return
         val f = resolvefile(path) ?: return
         var wrote = false
         synchronized(gamefiles.savelock) {

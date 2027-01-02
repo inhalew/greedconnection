@@ -129,20 +129,16 @@ class asarreader(file: File) : Closeable {
 
     fun readbytesnormalized(key: String): ByteArray? {
         val entry = lookupnormalized(key) ?: return null
-        if (entry.size < 0L || entry.size > 32L * 1024L * 1024L) return null
+        if (entry.size > 32L * 1024L * 1024L) return null
         val out = ByteArray(entry.size.toInt())
         readfully(baseoffset + entry.offset, out)
         return out
     }
 
-    fun readbytes(path: String): ByteArray? = readbytesnormalized(normalize(path))
-
     fun readtextnormalized(key: String): String? {
         val bytes = readbytesnormalized(key) ?: return null
         return String(bytes, Charsets.UTF_8)
     }
-
-    fun readtext(path: String): String? = readtextnormalized(normalize(path))
 
     fun openstream(entry: asarentry, start: Long, length: Long): InputStream {
         if (start < 0L || length < 0L || start > entry.size || length > entry.size - start) {

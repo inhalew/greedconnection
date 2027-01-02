@@ -24,7 +24,6 @@ import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.cdn.Client
 import `in`.dragonbra.javasteam.steam.cdn.Server
-import `in`.dragonbra.javasteam.steam.handlers.steamapps.PICSRequest
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.SteamApps
 import `in`.dragonbra.javasteam.steam.handlers.steamcontent.SteamContent
 import `in`.dragonbra.javasteam.types.ChunkData
@@ -60,7 +59,6 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.BitSet
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -94,6 +92,7 @@ data class downloadstate(
 }
 
 object gamefiles {
+    private const val minasarbytes = 1024L * 1024L
     val savelock = Any()
     @Volatile private var migratedsteamid = 0L
 
@@ -159,7 +158,7 @@ object gamefiles {
     fun recoverbackup(context: Context) {
         val target = asarfile(context)
         val bak = backupfile(context)
-        if (!target.exists() && !partfile(context).exists() && bak.exists() && bak.length() > 1024L * 1024L) {
+        if (!target.exists() && !partfile(context).exists() && bak.exists() && bak.length() > minasarbytes) {
             runCatching { bak.renameTo(target) }
         }
     }
@@ -167,11 +166,11 @@ object gamefiles {
     fun isinstalled(context: Context): Boolean {
         recoverbackup(context)
         val f = asarfile(context)
-        return f.exists() && f.length() > 1024L * 1024L && !partfile(context).exists()
+        return f.exists() && f.length() > minasarbytes && !partfile(context).exists()
     }
 
     fun verifyfile(f: File): Boolean {
-        if (!f.exists() || f.length() < 1024L * 1024L) return false
+        if (!f.exists() || f.length() < minasarbytes) return false
         return runCatching {
             asarreader(f).use { reader ->
                 reader.exists("index.html") && reader.exists("electron_latest.js") && reader.filecount() > 10
@@ -206,10 +205,10 @@ object downloadhub {
             if (cur == dlphase.preparing || cur == dlphase.downloading || cur == dlphase.paused || cur == dlphase.waitingwifi) {
                 return
             }
-            gamefiles.recoverbackup(context)
+            val installed = gamefiles.isinstalled(context)
             val f = gamefiles.asarfile(context)
             val len = f.length()
-            if (f.exists() && len > 1024L * 1024L && !gamefiles.partfile(context).exists()) {
+            if (installed) {
                 mutablestate.update {
                     it.copy(
                         phase = dlphase.installed,
@@ -289,11 +288,14 @@ object downloadhub {
             }
         }.onFailure { err ->
             Log.w("greeddl", "start service failed: ${err.javaClass.simpleName}")
+            val app = context.applicationContext as? App
+            val msg = app?.let { textfor(it.storage.loadsettings().lang).dlbgerror }
+                ?: textfor(applang.en).dlbgerror
             mutablestate.update {
                 it.copy(
                     phase = dlphase.error,
                     speedbps = 0L,
-                    errormsg = "Cannot start background download right now"
+                    errormsg = msg
                 )
             }
         }
@@ -408,6 +410,11 @@ class depotservice : Service() {
         ensurechannel()
     }
 
+    private fun uit(): uitext {
+        val app = application as? App
+        return textfor(app?.storage?.loadsettings()?.lang ?: detectlang())
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         val wasactive = downloadhub.state.value.phase in setOf(dlphase.downloading, dlphase.preparing)
         activepause.set(true)
@@ -417,142 +424,114 @@ class depotservice : Service() {
         prev?.cancel()
         if (wasactive) {
             downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
-            notifydone("Devil Connection", "Download paused by system")
+            notifydone(gametitle, uit().dlpausedbysys)
         }
         releasewakelock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    private fun runtransition(cancelrun: Boolean, block: () -> Unit) {
+        val mygen = rungen.incrementAndGet()
+        if (cancelrun) {
+            activecancel.set(true)
+        } else {
+            activepause.set(true)
+            downloadhub.pauserequested = true
+        }
+        val prev = workerjob
+        workerjob = null
+        prev?.cancel()
+        val oldcleanup = cleanupjob
+        cleanupjob = scope.launch {
+            downloadhub.transitioncount.incrementAndGet()
+            try {
+                runCatching { oldcleanup?.join() }
+                runCatching { prev?.join() }
+                if (rungen.get() != mygen) return@launch
+                synchronized(downloadhub.statelock) {
+                    block()
+                }
+            } finally {
+                downloadhub.transitioncount.decrementAndGet()
+            }
+            if (rungen.get() == mygen) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             actionpause -> {
-                val mygen = rungen.incrementAndGet()
-                activepause.set(true)
-                downloadhub.pauserequested = true
                 val hadactive = workerjob?.isActive == true
-                val prev = workerjob
-                workerjob = null
-                prev?.cancel()
-                val oldcleanup = cleanupjob
-                cleanupjob = scope.launch {
-                    downloadhub.transitioncount.incrementAndGet()
-                    try {
-                        runCatching { oldcleanup?.join() }
-                        runCatching { prev?.join() }
-                        if (rungen.get() != mygen) return@launch
-                        synchronized(downloadhub.statelock) {
-                            val haspartial = gamefiles.partfile(this@depotservice).exists() && !gamefiles.isinstalled(this@depotservice)
-                            if (hadactive || haspartial) {
-                                downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
-                            }
-                        }
-                    } finally {
-                        downloadhub.transitioncount.decrementAndGet()
-                    }
-                    if (rungen.get() == mygen) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                runtransition(cancelrun = false) {
+                    val haspartial = gamefiles.partfile(this@depotservice).exists() && !gamefiles.isinstalled(this@depotservice)
+                    if (hadactive || haspartial) {
+                        downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
                     }
                 }
             }
 
             actioncancel -> {
-                val mygen = rungen.incrementAndGet()
-                activecancel.set(true)
-                val prev = workerjob
-                workerjob = null
-                prev?.cancel()
-                val oldcleanup = cleanupjob
-                cleanupjob = scope.launch {
-                    downloadhub.transitioncount.incrementAndGet()
-                    try {
-                        runCatching { oldcleanup?.join() }
-                        runCatching { prev?.join() }
-                        if (rungen.get() != mygen) return@launch
-                        synchronized(downloadhub.statelock) {
-                            gamefiles.partfile(this@depotservice).delete()
-                            gamefiles.statefile(this@depotservice).delete()
-                            val installed = gamefiles.isinstalled(this@depotservice)
-                            val existing = gamefiles.asarfile(this@depotservice)
-                            val len = existing.length()
-                            if (installed) {
-                                downloadhub.update {
-                                    it.copy(
-                                        phase = dlphase.installed,
-                                        bytesdone = len,
-                                        bytestotal = len,
-                                        speedbps = 0L,
-                                        errormsg = null
-                                    )
-                                }
-                            } else {
-                                downloadhub.update {
-                                    it.copy(
-                                        phase = dlphase.notinstalled,
-                                        bytesdone = 0L,
-                                        bytestotal = 0L,
-                                        speedbps = 0L,
-                                        errormsg = null
-                                    )
-                                }
-                            }
+                runtransition(cancelrun = true) {
+                    gamefiles.partfile(this@depotservice).delete()
+                    gamefiles.statefile(this@depotservice).delete()
+                    val installed = gamefiles.isinstalled(this@depotservice)
+                    val len = gamefiles.asarfile(this@depotservice).length()
+                    if (installed) {
+                        downloadhub.update {
+                            it.copy(
+                                phase = dlphase.installed,
+                                bytesdone = len,
+                                bytestotal = len,
+                                speedbps = 0L,
+                                errormsg = null
+                            )
                         }
-                    } finally {
-                        downloadhub.transitioncount.decrementAndGet()
-                    }
-                    if (rungen.get() == mygen) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                    } else {
+                        downloadhub.update {
+                            it.copy(
+                                phase = dlphase.notinstalled,
+                                bytesdone = 0L,
+                                bytestotal = 0L,
+                                speedbps = 0L,
+                                errormsg = null
+                            )
+                        }
                     }
                 }
             }
 
             actionuninstall -> {
-                val mygen = rungen.incrementAndGet()
-                activecancel.set(true)
-                val prev = workerjob
-                workerjob = null
-                prev?.cancel()
-                val oldcleanup = cleanupjob
-                cleanupjob = scope.launch {
-                    downloadhub.transitioncount.incrementAndGet()
+                runtransition(cancelrun = true) {
                     var ok = false
                     try {
-                        runCatching { oldcleanup?.join() }
-                        runCatching { prev?.join() }
-                        if (rungen.get() != mygen) return@launch
-                        synchronized(downloadhub.statelock) {
-                            ok = gamefiles.uninstall(this@depotservice)
-                            val app = application as? App
-                            app?.storage?.saveinstalledmanifest(0L)
-                            app?.storage?.saveinstalleddepot(0)
-                            app?.steam?.markuninstalled()
-                            downloadhub.update {
-                                it.copy(
-                                    phase = dlphase.notinstalled,
-                                    bytesdone = 0L,
-                                    bytestotal = 0L,
-                                    speedbps = 0L,
-                                    errormsg = null
-                                )
-                            }
+                        ok = gamefiles.uninstall(this@depotservice)
+                        val app = application as? App
+                        app?.storage?.saveinstalledmanifest(0L)
+                        app?.storage?.saveinstalleddepot(0)
+                        app?.steam?.markuninstalled()
+                        downloadhub.update {
+                            it.copy(
+                                phase = dlphase.notinstalled,
+                                bytesdone = 0L,
+                                bytestotal = 0L,
+                                speedbps = 0L,
+                                errormsg = null
+                            )
                         }
                     } finally {
-                        downloadhub.transitioncount.decrementAndGet()
                         val cb = downloadhub.pendinguninstallcb
                         downloadhub.pendinguninstallcb = null
                         cb?.invoke(ok)
-                    }
-                    if (rungen.get() == mygen) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
                     }
                 }
             }
 
             else -> {
-                startforegroundnotif(buildnotif("Preparing download...", 0, true))
+                startforegroundnotif(buildnotif(uit().dlpreparing, 0, true))
                 val alreadyrunning = workerjob?.isActive == true && !activecancel.get() && !activepause.get() && !downloadhub.pauserequested
                 if (!alreadyrunning) {
                     val mygen = rungen.incrementAndGet()
@@ -634,7 +613,7 @@ class depotservice : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 downloadchannel,
-                "Game Downloads",
+                uit().dlchannel,
                 NotificationManager.IMPORTANCE_LOW
             )
             notifmgr?.createNotificationChannel(ch)
@@ -657,7 +636,7 @@ class depotservice : Service() {
     private fun buildnotif(subtitle: String, percent: Int, indeterminate: Boolean): Notification {
         return NotificationCompat.Builder(this, downloadchannel)
             .setSmallIcon(R.drawable.iclauncherfg)
-            .setContentTitle("Devil Connection")
+            .setContentTitle(gametitle)
             .setContentText(subtitle)
             .setContentIntent(contentpi)
             .setOngoing(true)
@@ -768,7 +747,7 @@ class depotservice : Service() {
             }
 
             downloadhub.update { it.copy(phase = dlphase.preparing, errormsg = null, speedbps = 0L) }
-            notifyprogress("Connecting to Steam CDN...", 0, true, force = true)
+            notifyprogress(uit().dlpreparing, 0, true, force = true)
 
             val steam = app.steam.ensureconnectedclient()
             if (app.steam.state.value.owned != true) {
@@ -781,7 +760,8 @@ class depotservice : Service() {
                 ?: throw IllegalStateException("SteamContent unavailable")
 
             val targetlang = app.storage.loadsettings().lang
-            val (depotid, manifestgid) = resolvemanifest(apps, targetlang)
+            val (depotid, manifestgid) = resolvedepotmanifest(apps, targetlang, fallbackdefault = true)
+                ?: throw IllegalStateException("Could not resolve depot manifest")
             val keycb = withTimeout(15000) { apps.getDepotDecryptionKey(depotid, targetappid).await() }
             if (keycb.result != EResult.OK || keycb.depotKey.isEmpty()) {
                 throw IllegalStateException("Depot key failed: ${keycb.result}")
@@ -851,7 +831,7 @@ class depotservice : Service() {
                     if (freebefore < totalsize + 128L * 1024L * 1024L) {
                         throw IllegalStateException("Not enough storage (${formatgb(freebefore)} GB free)")
                     }
-                    notifyprogress("Reusing unchanged game files...", 0, true, force = true)
+                    notifyprogress(uit().dlreusing, 0, true, force = true)
                     applydelta(existing, oldmanifestfile, part, totalsize, chunks, completed, mygen, runcancel, runpause)
                     if (isstopped(mygen, runcancel, runpause)) {
                         if (!runcancel.get() && !completed.isEmpty) {
@@ -921,9 +901,6 @@ class depotservice : Service() {
                             val dt = (nowt - first.first).coerceAtLeast(250L)
                             val bps = ((nowb - first.second).coerceAtLeast(0L) * 1000L) / dt
                             val pct = if (totalsize > 0L) ((nowb * 100L) / totalsize).toInt() else 0
-                            val mb = bps / (1024.0 * 1024.0)
-                            val gb = nowb / (1024.0 * 1024.0 * 1024.0)
-                            val totgb = totalsize / (1024.0 * 1024.0 * 1024.0)
                             if (!isstopped(mygen, runcancel, runpause)) {
                                 downloadhub.update {
                                     it.copy(
@@ -934,7 +911,7 @@ class depotservice : Service() {
                                     )
                                 }
                                 notifyprogress(
-                                    String.format(Locale.US, "%.2f / %.2f GB · %.1f MB/s", gb, totgb, mb),
+                                    "${formatgb(nowb)} / ${formatgb(totalsize)} GB · ${formatmbs(bps)}",
                                     pct,
                                     false
                                 )
@@ -1022,13 +999,13 @@ class depotservice : Service() {
                 }
 
                 if (isstopped(mygen, runcancel, runpause)) throw CancellationException()
-                notifyprogress("Verifying game archive...", 100, true, force = true)
+                notifyprogress(uit().dlverifying, 100, true, force = true)
                 val shaok = verifyfilesha(part, asarentry.fileHash, mygen, runcancel, runpause)
                 if (isstopped(mygen, runcancel, runpause)) throw CancellationException()
                 if (!shaok || !gamefiles.verifyfile(part)) {
                     part.delete()
                     stfile.delete()
-                    throw IllegalStateException("Game archive verification failed")
+                    throw IllegalStateException(uit().snackverifyfail)
                 }
             } finally {
                 releasewakelock()
@@ -1063,7 +1040,7 @@ class depotservice : Service() {
                     )
                 }
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                notifydone("Devil Connection", "Installation complete")
+                notifydone(gametitle, uit().dlcomplete)
                 stopSelf()
             }
         } catch (e: TimeoutCancellationException) {
@@ -1072,7 +1049,7 @@ class depotservice : Service() {
                     it.copy(
                         phase = dlphase.error,
                         speedbps = 0L,
-                        errormsg = "Steam CDN request timed out"
+                        errormsg = uit().dltimeout
                     )
                 }
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1190,33 +1167,6 @@ class depotservice : Service() {
         throw lasterr ?: IllegalStateException("Chunk download failed")
     }
 
-    private suspend fun resolvemanifest(apps: SteamApps, targetlang: applang): Pair<Int, Long> {
-        val tokens = withTimeout(12000) { apps.picsGetAccessTokens(targetappid, null).await() }
-        val token = tokens.appTokens[targetappid] ?: 0L
-        val info = withTimeout(15000) {
-            apps.picsGetProductInfo(PICSRequest(targetappid, token), null).await()
-        }
-        for (cb in info.results) {
-            val appinfo = cb.apps[targetappid] ?: continue
-            val depots = appinfo.keyValues["depots"]
-            val byid = depots[targetlang.depotid.toString()]["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong()
-            if (byid != null) return targetlang.depotid to byid
-            for (child in depots.children) {
-                val id = child.name?.toIntOrNull() ?: continue
-                val cfg = child["config"]
-                val dlang = cfg["language"].value
-                val os = cfg["oslist"].value
-                if (dlang.equals(targetlang.depotlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
-                    val gid = child["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong() ?: continue
-                    return id to gid
-                }
-            }
-            val preferred = depots[defaultdepotid.toString()]["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong()
-            if (preferred != null) return defaultdepotid to preferred
-        }
-        throw IllegalStateException("Could not resolve depot manifest")
-    }
-
     private fun applydelta(
         existing: File,
         oldmanifestfile: File,
@@ -1236,12 +1186,13 @@ class depotservice : Service() {
             val oldmap = HashMap<String, ChunkData>(oldentry.chunks.size)
             for (oc in oldentry.chunks) {
                 val oid = oc.chunkID ?: continue
-                oldmap[chunkkey(oid)] = oc
+                oldmap[oid.tohex()] = oc
             }
             val md = MessageDigest.getInstance("SHA-1")
             var buf = ByteArray(2 * 1024 * 1024)
             var copiedbytes = 0L
             var lastemit = 0L
+            val reusinglabel = uit().dlreusing
             RandomAccessFile(existing, "r").use { src ->
                 RandomAccessFile(part, "rw").use { dst ->
                     if (dst.length() < totalsize) dst.setLength(totalsize)
@@ -1252,7 +1203,7 @@ class depotservice : Service() {
                         if (isstopped(mygen, runcancel, runpause)) break
                         val nc = newchunks[i]
                         val nid = nc.chunkID ?: continue
-                        val match = oldmap[chunkkey(nid)] ?: continue
+                        val match = oldmap[nid.tohex()] ?: continue
                         val len = nc.uncompressedLength
                         if (match.uncompressedLength != len || len !in 1..16_777_216) continue
                         if (match.offset < 0L || match.offset > srclen - len.toLong()) continue
@@ -1290,7 +1241,7 @@ class depotservice : Service() {
                                         speedbps = 0L
                                     )
                                 }
-                                notifyprogress("Reusing unchanged files ($pct%)...", pct, false)
+                                notifyprogress("$reusinglabel ($pct%)", pct, false)
                             }
                         }
                     }
@@ -1300,16 +1251,6 @@ class depotservice : Service() {
         } catch (t: Throwable) {
             Log.w("greeddl", "delta apply failed: ${t.javaClass.simpleName}")
         }
-    }
-
-    private fun chunkkey(id: ByteArray): String {
-        val sb = StringBuilder(id.size * 2)
-        for (b in id) {
-            val v = b.toInt() and 0xFF
-            sb.append("0123456789abcdef"[v ushr 4])
-            sb.append("0123456789abcdef"[v and 0x0F])
-        }
-        return sb.toString()
     }
 
     private fun loadbitset(file: File, manifestgid: Long, count: Int): BitSet {

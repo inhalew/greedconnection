@@ -172,7 +172,7 @@ class GameActivity : ComponentActivity() {
                 return@launch
             }
             if (reader == null) {
-                Toast.makeText(this@GameActivity, "Game archive corrupted", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@GameActivity, textfor(prefs.lang).errcorrupt, Toast.LENGTH_SHORT).show()
                 finish()
                 return@launch
             }
@@ -293,7 +293,8 @@ class GameActivity : ComponentActivity() {
                         view.destroy()
                     }
                     if (!isFinishing) {
-                        val msg = if (detail.didCrash()) "Game renderer crashed" else "Game renderer closed due to low memory"
+                        val t = textfor((application as App).storage.loadsettings().lang)
+                        val msg = if (detail.didCrash()) t.errcrash else t.errlowmem
                         Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                         finish()
                     }
@@ -318,10 +319,11 @@ class GameActivity : ComponentActivity() {
                     clearactivedialog()
                     pendingjsresult = result
                     pendingjsisalert = true
+                    val t = textfor((application as App).storage.loadsettings().lang)
                     val dlg = runCatching {
                         AlertDialog.Builder(this@GameActivity)
                             .setMessage(message.take(1000))
-                            .setPositiveButton("OK") { dialog, which ->
+                            .setPositiveButton(t.btnconfirm) { dialog, _ ->
                                 pendingjsresult = null
                                 pendingjsisalert = false
                                 activedialog = null
@@ -354,16 +356,17 @@ class GameActivity : ComponentActivity() {
                     clearactivedialog()
                     pendingjsresult = result
                     pendingjsisalert = false
+                    val t = textfor((application as App).storage.loadsettings().lang)
                     val dlg = runCatching {
                         AlertDialog.Builder(this@GameActivity)
                             .setMessage(message.take(1000))
-                            .setPositiveButton("OK") { dialog, which ->
+                            .setPositiveButton(t.btnconfirm) { dialog, _ ->
                                 pendingjsresult = null
                                 activedialog = null
                                 dialog.dismiss()
                                 result.confirm()
                             }
-                            .setNegativeButton("Cancel") { dialog, which ->
+                            .setNegativeButton(t.btncancel) { dialog, _ ->
                                 pendingjsresult = null
                                 activedialog = null
                                 dialog.dismiss()
@@ -423,14 +426,14 @@ class GameActivity : ComponentActivity() {
         clearactivedialog()
         activedialog = runCatching {
             AlertDialog.Builder(this)
-                .setTitle("Devil Connection")
+                .setTitle(gametitle)
                 .setMessage(text.exitconfirm)
-                .setPositiveButton(text.btnexit) { dialog, which ->
+                .setPositiveButton(text.btnexit) { dialog, _ ->
                     activedialog = null
                     dialog.dismiss()
                     finish()
                 }
-                .setNegativeButton(text.btncancel) { dialog, which ->
+                .setNegativeButton(text.btncancel) { dialog, _ ->
                     activedialog = null
                     dialog.dismiss()
                 }

@@ -2,6 +2,18 @@ package com.greedconnection // Japanese n Korean was translated by AI, if you wa
 
 import java.util.Locale
 
+const val gametitle = "Devil Connection"
+
+internal fun ByteArray.tohex(): String {
+    val sb = StringBuilder(size * 2)
+    for (b in this) {
+        val v = b.toInt() and 0xFF
+        sb.append("0123456789abcdef"[v ushr 4])
+        sb.append("0123456789abcdef"[v and 0x0F])
+    }
+    return sb.toString()
+}
+
 enum class applang(
     val code: String,
     val label: String,
@@ -143,7 +155,17 @@ data class uitext(
     val snackverifyfail: String,
     val snackremoved: String,
     val exitconfirm: String,
-    val btnexit: String
+    val btnexit: String,
+    val dlchannel: String,
+    val dlreusing: String,
+    val dlverifying: String,
+    val dlcomplete: String,
+    val dlpausedbysys: String,
+    val dltimeout: String,
+    val dlbgerror: String,
+    val errcorrupt: String,
+    val errcrash: String,
+    val errlowmem: String
 )
 
 fun formatplaytime(mins: Int?, unit: String): String {
@@ -288,7 +310,17 @@ fun textfor(lang: applang): uitext {
             snackverifyfail = "Game archive is damaged, reinstall required",
             snackremoved = "Game files removed",
             exitconfirm = "Return to launcher? Your Steam Cloud saves will be synced.",
-            btnexit = "Exit"
+            btnexit = "Exit",
+            dlchannel = "Game Downloads",
+            dlreusing = "Reusing unchanged game files...",
+            dlverifying = "Verifying game archive...",
+            dlcomplete = "Installation complete",
+            dlpausedbysys = "Download paused by system",
+            dltimeout = "Steam CDN request timed out",
+            dlbgerror = "Cannot start background download right now",
+            errcorrupt = "Game archive corrupted",
+            errcrash = "Game renderer crashed",
+            errlowmem = "Game renderer closed due to low memory"
         )
 
         applang.ja -> uitext(
@@ -395,7 +427,17 @@ fun textfor(lang: applang): uitext {
             snackverifyfail = "ファイルが破損しています。再インストールしてください",
             snackremoved = "ゲームファイルを削除しました",
             exitconfirm = "ランチャーに戻りますか？セーブデータは同期されます。",
-            btnexit = "終了"
+            btnexit = "終了",
+            dlchannel = "ゲームのダウンロード",
+            dlreusing = "変更のないファイルを再利用中...",
+            dlverifying = "ゲームアーカイブを確認中...",
+            dlcomplete = "インストール完了",
+            dlpausedbysys = "システムによりダウンロードが一時停止されました",
+            dltimeout = "Steam CDN の応答がタイムアウトしました",
+            dlbgerror = "バックグラウンドダウンロードを開始できません",
+            errcorrupt = "ゲームアーカイブが破損しています",
+            errcrash = "ゲームレンダラーがクラッシュしました",
+            errlowmem = "メモリ不足のためゲームが終了しました"
         )
 
         applang.zh -> uitext(
@@ -502,7 +544,17 @@ fun textfor(lang: applang): uitext {
             snackverifyfail = "游戏档案已损坏，请重新安装",
             snackremoved = "游戏文件已删除",
             exitconfirm = "返回启动器？您的 Steam 云存档将会同步。",
-            btnexit = "退出"
+            btnexit = "退出",
+            dlchannel = "游戏下载",
+            dlreusing = "正在复用未变更的游戏文件...",
+            dlverifying = "正在校验游戏档案...",
+            dlcomplete = "安装完成",
+            dlpausedbysys = "下载已被系统暂停",
+            dltimeout = "Steam CDN 请求超时",
+            dlbgerror = "当前无法启动后台下载",
+            errcorrupt = "游戏档案已损坏",
+            errcrash = "游戏渲染进程崩溃",
+            errlowmem = "内存不足，游戏已关闭"
         )
 
         applang.ko -> uitext(
@@ -609,7 +661,17 @@ fun textfor(lang: applang): uitext {
             snackverifyfail = "게임 파일이 손상되었습니다. 다시 설치하세요",
             snackremoved = "게임 파일이 삭제되었습니다",
             exitconfirm = "런처로 돌아가시겠습니까? Steam 클라우드 저장 파일이 동기화됩니다.",
-            btnexit = "종료"
+            btnexit = "종료",
+            dlchannel = "게임 다운로드",
+            dlreusing = "변경되지 않은 파일 재사용 중...",
+            dlverifying = "게임 파일 확인 중...",
+            dlcomplete = "설치 완료",
+            dlpausedbysys = "시스템에 의해 다운로드가 일시정지되었습니다",
+            dltimeout = "Steam CDN 응답 시간이 초과되었습니다",
+            dlbgerror = "지금은 백그라운드 다운로드를 시작할 수 없습니다",
+            errcorrupt = "게임 파일이 손상되었습니다",
+            errcrash = "게임 렌더러가 충돌했습니다",
+            errlowmem = "메모리 부족으로 게임이 종료되었습니다"
         )
     }
 }

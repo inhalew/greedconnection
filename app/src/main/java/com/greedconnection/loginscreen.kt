@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -131,7 +132,7 @@ fun loginscreen(
                         .heightIn(min = 40.dp)
                 ) {
                     Text(
-                        text = "Greed Connection",
+                        text = stringResource(R.string.appname),
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -153,7 +154,7 @@ fun loginscreen(
                         val h = minOf(maxWidth / (16f / 7.2f), 220.dp)
                         Image(
                             painter = painterResource(id = R.drawable.devi),
-                            contentDescription = "Devil Connection",
+                            contentDescription = gametitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -332,7 +333,7 @@ fun loginscreen(
                             } else if (steam.qrloading || steam.authbusy) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.5.dp,
-                                    color = Color(0xFF3A364E),
+                                    color = qrspinnercolor,
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -437,17 +438,12 @@ private fun guarddialog(
         }
 
         is guardprompt.devicecode, is guardprompt.emailcode -> {
-            val iswrong = when (prompt) {
-                is guardprompt.devicecode -> prompt.wrong
-                is guardprompt.emailcode -> prompt.wrong
-                else -> false
-            }
-            val desc = when (prompt) {
-                is guardprompt.emailcode -> {
-                    if (prompt.domain.isNotBlank()) "${text.guardemaildesc} (${prompt.domain})"
-                    else text.guardemaildesc
-                }
-                else -> text.guardcodedesc
+            val iswrong = if (prompt is guardprompt.emailcode) prompt.wrong else (prompt as guardprompt.devicecode).wrong
+            val desc = if (prompt is guardprompt.emailcode) {
+                if (prompt.domain.isNotBlank()) "${text.guardemaildesc} (${prompt.domain})"
+                else text.guardemaildesc
+            } else {
+                text.guardcodedesc
             }
 
             AlertDialog(

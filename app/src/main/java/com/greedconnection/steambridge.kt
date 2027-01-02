@@ -64,7 +64,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -127,7 +126,6 @@ data class steamstate(
     val achievements: List<achievemententry> = emptyList(),
     val cloudfiles: Int? = null,
     val installeddepot: Int = 0,
-    val latestmanifest: Long = 0L,
     val updateavailable: Boolean = false,
     val qrurl: String? = null,
     val qrloading: Boolean = false,
@@ -146,7 +144,6 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     val state: StateFlow<steamstate> = mutablestate.asStateFlow()
 
     @Volatile private var client: SteamClient? = null
-    @Volatile private var manager: CallbackManager? = null
     private val clientlock = Any()
     @Volatile private var loopjob: Job? = null
     @Volatile private var restorejob: Job? = null
@@ -258,6 +255,17 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         }
     }
 
+    private fun resolveinstalledstate(targetdepot: Int): Triple<Boolean, Int, Boolean> {
+        val installed = gamefiles.isinstalled(appctx)
+        var instdepot = storage.loadinstalleddepot()
+        if (instdepot == 0 && installed) {
+            instdepot = defaultdepotid
+            storage.saveinstalleddepot(instdepot)
+        }
+        val langmismatch = installed && instdepot > 0 && instdepot != targetdepot
+        return Triple(installed, instdepot, langmismatch)
+    }
+
     fun restore(lang: applang) {
         currentlang = lang
         registernetworkcallback()
@@ -287,13 +295,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             if (sessiongen.get() != gen || userlogout || authjob?.isActive == true || qrjob?.isActive == true) {
                 return@launch
             }
-            var instdepot = storage.loadinstalleddepot()
-            val installed = gamefiles.isinstalled(appctx)
-            if (instdepot == 0 && installed) {
-                instdepot = defaultdepotid
-                storage.saveinstalleddepot(instdepot)
-            }
-            val langmismatch = installed && instdepot > 0 && instdepot != currentlang.depotid
+            val (_, instdepot, langmismatch) = resolveinstalledstate(currentlang.depotid)
             val saved = storage.loadsession()
             if (sessiongen.get() != gen || userlogout || authjob?.isActive == true || qrjob?.isActive == true) {
                 return@launch
@@ -329,13 +331,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         val gen = sessiongen.get()
         val targetdepot = currentlang.depotid
         scope.launch {
-            var instdepot = storage.loadinstalleddepot()
-            val installed = gamefiles.isinstalled(appctx)
-            if (instdepot == 0 && installed) {
-                instdepot = defaultdepotid
-                storage.saveinstalleddepot(instdepot)
-            }
-            val langmismatch = installed && instdepot > 0 && instdepot != targetdepot
+            val (installed, instdepot, langmismatch) = resolveinstalledstate(targetdepot)
             mutablestate.update {
                 it.copy(
                     installeddepot = instdepot,
@@ -587,7 +583,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         }.getOrNull()
     }
 
-    private fun fileshahex(file: File): String? = fileshabytes(file)?.let { hexsha(it) }
+    private fun fileshahex(file: File): String? = fileshabytes(file)?.tohex()
 
     private fun normalizecloudkey(raw: String): String {
         val clean = raw.replace('\\', '/').removePrefix("%AppInstallDir%/").removePrefix("./").trimStart('/')
@@ -675,7 +671,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                         }
                                         if (!oversize) fos.flush()
                                     }
-                                    val dlsha = hexsha(md.digest())
+                                    val dlsha = md.digest().tohex()
                                     val shamatch = sha.length != 40 || dlsha == sha
                                     if (!oversize && shamatch && sessiongen.get() == gen) {
                                         synchronized(gamefiles.savelock) {
@@ -702,16 +698,6 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 Log.w("greedcloud", "clouddown failed: ${it.javaClass.simpleName}")
             }
         }
-    }
-
-    private fun hexsha(bytes: ByteArray): String {
-        val sb = StringBuilder(bytes.size * 2)
-        for (b in bytes) {
-            val v = b.toInt() and 0xFF
-            sb.append("0123456789abcdef"[v ushr 4])
-            sb.append("0123456789abcdef"[v and 0x0F])
-        }
-        return sb.toString()
     }
 
     private fun triggercloudupload(gen: Int) {
@@ -786,7 +772,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                         continue
                     }
                     val shabytes = fileshabytes(f) ?: continue
-                    val hex = hexsha(shabytes)
+                    val hex = shabytes.tohex()
                     if (cloudshas[cloudname] == hex) {
                         cloudmeta[cloudname] = flen to mtime
                         continue
@@ -894,7 +880,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                 withTimeout(10000) { cloud.clientCommitFileUpload(commitreq).await() }
                             }.getOrNull()
                             if (allblocks && commitrpc?.result == EResult.OK && sessiongen.get() == gen) {
-                                cloudshas[cloudname] = hexsha(sha)
+                                cloudshas[cloudname] = sha.tohex()
                                 cloudmeta[cloudname] = data.size.toLong() to mtime
                                 okcount += 1
                             }
@@ -1020,7 +1006,6 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             }
 
             client = steam
-            manager = mgr
             loopjob = scope.launch {
                 while (isActive) {
                     try {
@@ -1588,40 +1573,10 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         val apps = steam.getHandler(SteamApps::class.java) ?: return
         val targetlang = currentlang
         safecatch {
-            val tokens = withTimeout(10000) { apps.picsGetAccessTokens(targetappid, null).await() }
-            val token = tokens.appTokens[targetappid] ?: 0L
-            val info = withTimeout(12000) {
-                apps.picsGetProductInfo(PICSRequest(targetappid, token), null).await()
-            }
+            val resolved = resolvedepotmanifest(apps, targetlang, fallbackdefault = false)
             if (sessiongen.get() != gen) return
-            var latest = 0L
-            for (cb in info.results) {
-                val appinfo = cb.apps[targetappid] ?: continue
-                val depots = appinfo.keyValues["depots"]
-                latest = depots[targetlang.depotid.toString()]["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong() ?: 0L
-                if (latest == 0L) {
-                    for (child in depots.children) {
-                        val cfg = child["config"]
-                        val dlang = cfg["language"].value
-                        val os = cfg["oslist"].value
-                        if (dlang.equals(targetlang.depotlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
-                            val gid = child["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong()
-                            if (gid != null) {
-                                latest = gid
-                                break
-                            }
-                        }
-                    }
-                }
-                if (latest != 0L) break
-            }
-            val isinst = gamefiles.isinstalled(appctx)
-            var instdepot = storage.loadinstalleddepot()
-            if (instdepot == 0 && isinst) {
-                instdepot = defaultdepotid
-                storage.saveinstalleddepot(instdepot)
-            }
-            val langmismatch = isinst && instdepot > 0 && instdepot != targetlang.depotid
+            val latest = resolved?.second ?: 0L
+            val (isinst, instdepot, langmismatch) = resolveinstalledstate(targetlang.depotid)
             if (latest != 0L) {
                 var installed = storage.loadinstalledmanifest()
                 if (installed == 0L && isinst && !langmismatch) {
@@ -1632,7 +1587,6 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 mutablestate.update {
                     it.copy(
                         installeddepot = instdepot,
-                        latestmanifest = latest,
                         updateavailable = hasupdate
                     )
                 }
@@ -1653,7 +1607,6 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         mutablestate.update {
             it.copy(
                 installeddepot = depotid,
-                latestmanifest = gid,
                 updateavailable = false
             )
         }
@@ -1714,17 +1667,15 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         val oldsession = sessionscope
         sessionscope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         oldsession.cancel()
-        playjob?.cancel()
         playjob = null
-        playstopjob?.cancel()
         playstopjob = null
+        syncjob = null
+        clouddebouncejob = null
+        clouduploadjob = null
         reconnectjob?.cancel()
         reconnectjob = null
         authjob?.cancel()
         qrjob?.cancel()
-        syncjob?.cancel()
-        clouddebouncejob?.cancel()
-        clouduploadjob?.cancel()
         cloudpendingdir = null
         cloudretried = false
         cloudshas.clear()
@@ -1745,7 +1696,6 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             curloop = loopjob
             loopjob = null
             client = null
-            manager = null
             cloudhttp = null
         }
         curloop?.cancel()
@@ -1807,4 +1757,37 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         private val cloudhostregex = Regex("^[A-Za-z0-9.-]+$")
         private const val maxcloudsize = 32L * 1024L * 1024L
     }
+}
+
+internal suspend fun resolvedepotmanifest(
+    apps: SteamApps,
+    targetlang: applang,
+    fallbackdefault: Boolean
+): Pair<Int, Long>? {
+    val tokens = withTimeout(12000) { apps.picsGetAccessTokens(targetappid, null).await() }
+    val token = tokens.appTokens[targetappid] ?: 0L
+    val info = withTimeout(15000) {
+        apps.picsGetProductInfo(PICSRequest(targetappid, token), null).await()
+    }
+    for (cb in info.results) {
+        val appinfo = cb.apps[targetappid] ?: continue
+        val depots = appinfo.keyValues["depots"]
+        val byid = depots[targetlang.depotid.toString()]["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong()
+        if (byid != null) return targetlang.depotid to byid
+        for (child in depots.children) {
+            val id = child.name?.toIntOrNull() ?: continue
+            val cfg = child["config"]
+            val dlang = cfg["language"].value
+            val os = cfg["oslist"].value
+            if (dlang.equals(targetlang.depotlang, ignoreCase = true) && (os == null || os.equals("windows", ignoreCase = true))) {
+                val gid = child["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong() ?: continue
+                return id to gid
+            }
+        }
+        if (fallbackdefault) {
+            val preferred = depots[defaultdepotid.toString()]["manifests"]["public"]["gid"].value?.toULongOrNull()?.toLong()
+            if (preferred != null) return defaultdepotid to preferred
+        }
+    }
+    return null
 }

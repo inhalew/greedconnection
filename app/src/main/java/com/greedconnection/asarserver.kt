@@ -44,13 +44,7 @@ class asarserver(
     private fun maketoken(): String {
         val raw = ByteArray(16)
         SecureRandom().nextBytes(raw)
-        val sb = StringBuilder(32)
-        for (b in raw) {
-            val v = b.toInt() and 0xFF
-            sb.append("0123456789abcdef"[v ushr 4])
-            sb.append("0123456789abcdef"[v and 0x0F])
-        }
-        return sb.toString()
+        return raw.tohex()
     }
 
     private fun acceptloop() {

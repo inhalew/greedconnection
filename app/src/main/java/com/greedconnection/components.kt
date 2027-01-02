@@ -218,12 +218,10 @@ fun qrview(url: String, modifier: Modifier = Modifier) {
                 val cols = matrix.width
                 val rows = matrix.height
                 val pixels = IntArray(cols * rows)
-                val ink = 0xFF14131A.toInt()
-                val paper = 0xFFFFFFFF.toInt()
                 var idx = 0
                 for (y in 0 until rows) {
                     for (x in 0 until cols) {
-                        pixels[idx++] = if (matrix[x, y]) ink else paper
+                        pixels[idx++] = if (matrix[x, y]) qrink else qrpaper
                     }
                 }
                 val raw = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888)
@@ -239,7 +237,7 @@ fun qrview(url: String, modifier: Modifier = Modifier) {
         Box(contentAlignment = Alignment.Center, modifier = modifier) {
             CircularProgressIndicator(
                 strokeWidth = 2.5.dp,
-                color = Color(0xFF3A364E),
+                color = qrspinnercolor,
                 modifier = Modifier.size(28.dp)
             )
         }
@@ -304,7 +302,6 @@ fun langmenuoverlay(
     visible: Boolean,
     darktheme: Boolean,
     current: applang,
-    topoffset: Int,
     onselect: (applang) -> Unit,
     ondismiss: () -> Unit
 ) {
@@ -336,7 +333,7 @@ fun langmenuoverlay(
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxSize()
-                    .padding(top = topoffset.dp, end = 16.dp, bottom = 12.dp)
+                    .padding(top = 56.dp, end = 16.dp, bottom = 12.dp)
             ) {
                 AnimatedVisibility(
                     visible = visible,

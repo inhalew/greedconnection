@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -196,7 +197,7 @@ fun launcherscreen(
                         .heightIn(min = 40.dp)
                 ) {
                     Text(
-                        text = "Greed Connection",
+                        text = stringResource(R.string.appname),
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -239,7 +240,7 @@ fun launcherscreen(
                             val h = minOf(maxWidth / (16f / 9f), 240.dp)
                             Image(
                                 painter = painterResource(id = R.drawable.devi),
-                                contentDescription = "Devil Connection",
+                                contentDescription = gametitle,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -253,7 +254,7 @@ fun launcherscreen(
                                 .padding(14.dp)
                         ) {
                             Text(
-                                text = "Devil Connection",
+                                text = gametitle,
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -261,7 +262,7 @@ fun launcherscreen(
                             Spacer(modifier = Modifier.height(2.dp))
 
                             Text(
-                                text = "でびるコネクショん · AppID 3054820",
+                                text = "でびるコネクショん · AppID $targetappid",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -334,7 +335,6 @@ fun launcherscreen(
             accountname = displayname,
             steamid = steam.steamid,
             notifsgranted = notifsgranted,
-            offline = steam.connection == connstate.offline,
             ondismiss = { showsettings = false },
             onchangetheme = onchangetheme,
             onchangeaspect = onchangeaspect,
@@ -552,12 +552,12 @@ private fun actionblock(
                 dlphase.waitingwifi -> text.dlwaitingwifi
                 else -> text.dldownloading
             }
-            val totalgb = if (download.bytestotal > 0L) formatgb(download.bytestotal) else "6.80"
             val donegb = formatgb(download.bytesdone)
+            val sizeinfo = if (download.bytestotal > 0L) "$donegb / ${formatgb(download.bytestotal)} GB" else "$donegb GB"
             val meta = if (download.phase == dlphase.downloading) {
-                "$donegb / $totalgb GB · ${formatmbs(download.speedbps)}"
+                "$sizeinfo · ${formatmbs(download.speedbps)}"
             } else {
-                "$donegb / $totalgb GB"
+                sizeinfo
             }
 
             Row(
@@ -1121,7 +1121,6 @@ private fun settingssheethost(
     accountname: String,
     steamid: Long,
     notifsgranted: Boolean,
-    offline: Boolean,
     ondismiss: () -> Unit,
     onchangetheme: (themepref) -> Unit,
     onchangeaspect: (aspectmode) -> Unit,
