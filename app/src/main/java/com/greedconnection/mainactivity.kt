@@ -126,7 +126,7 @@ private fun appmain(
                         context,
                         Manifest.permission.POST_NOTIFICATIONS
                     ) == PackageManager.PERMISSION_GRANTED
-                if (nowgranted && !notifsgranted) {
+                if (nowgranted && (!notifsgranted || notifdenials > 0)) {
                     notifdenials = 0
                     storage.savenotifdenials(0)
                     storage.savenotifs(true)
@@ -141,6 +141,9 @@ private fun appmain(
 
     val darktheme = resolvedark(settings.theme)
     val text = remember(settings.lang) { textfor(settings.lang) }
+    LaunchedEffect(settings.lang) {
+        bridge.setlang(settings.lang)
+    }
     var applieddark by remember { mutableStateOf(initdark) }
 
     LaunchedEffect(darktheme) {
@@ -288,7 +291,7 @@ private fun appmain(
                                     context.startActivity(Intent(context, GameActivity::class.java))
                                 }.onFailure {
                                     launching = false
-                                    snackmessage = text.snackverifyfail
+                                    snackmessage = text.snacklaunchfail
                                 }
                             } else {
                                 launching = false

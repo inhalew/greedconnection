@@ -117,7 +117,9 @@ class asarreader(file: File) : Closeable {
     fun lookupnormalized(key: String): asarentry? {
         if (key.isEmpty()) return null
         entries[key]?.let { return it }
-        val folded = lowermap[key.lowercase(Locale.ROOT)] ?: return null
+        val lower = key.lowercase(Locale.ROOT)
+        entries[lower]?.let { return it }
+        val folded = lowermap[lower] ?: return null
         return entries[folded]
     }
 

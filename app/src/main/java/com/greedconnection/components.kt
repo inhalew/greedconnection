@@ -394,7 +394,7 @@ fun langmenuoverlay(
                                             if (selected) MaterialTheme.colorScheme.secondaryContainer
                                             else Color.Transparent
                                         )
-                                        .clickable {
+                                        .clickable(enabled = visible) {
                                             onselect(item)
                                             ondismiss()
                                         }

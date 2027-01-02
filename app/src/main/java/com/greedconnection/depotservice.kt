@@ -23,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.cdn.Client
+import `in`.dragonbra.javasteam.steam.cdn.DepotChunk
 import `in`.dragonbra.javasteam.steam.cdn.Server
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.SteamApps
 import `in`.dragonbra.javasteam.steam.handlers.steamcontent.SteamContent
@@ -111,9 +112,8 @@ object gamefiles {
             synchronized(savelock) {
                 if (migratedsteamid != steamid) {
                     val legacy = File(root, "_storage")
-                    val hasnew = sub.listFiles()?.any { it.isFile && it.name.endsWith(".sav", ignoreCase = true) } == true
                     var done = true
-                    if (!hasnew && legacy.exists() && legacy.isDirectory) {
+                    if (legacy.exists() && legacy.isDirectory) {
                         val oldfiles = legacy.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", ignoreCase = true) }.orEmpty()
                         if (oldfiles.isNotEmpty()) {
                             for (src in oldfiles) {
@@ -531,7 +531,9 @@ class depotservice : Service() {
             }
 
             else -> {
-                startforegroundnotif(buildnotif(uit().dlpreparing, 0, true))
+                if (!startforegroundnotif(buildnotif(uit().dlpreparing, 0, true))) {
+                    return START_NOT_STICKY
+                }
                 val alreadyrunning = workerjob?.isActive == true && !activecancel.get() && !activepause.get() && !downloadhub.pauserequested
                 if (!alreadyrunning) {
                     val mygen = rungen.incrementAndGet()
@@ -620,11 +622,25 @@ class depotservice : Service() {
         }
     }
 
-    private fun startforegroundnotif(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(downloadnotifid, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(downloadnotifid, notification)
+    private fun startforegroundnotif(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(downloadnotifid, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(downloadnotifid, notification)
+            }
+            true
+        } catch (e: RuntimeException) {
+            Log.w("greeddl", "startForeground failed: ${e.javaClass.simpleName}")
+            downloadhub.update {
+                it.copy(
+                    phase = dlphase.error,
+                    speedbps = 0L,
+                    errormsg = uit().dlbgerror
+                )
+            }
+            stopSelf()
+            false
         }
     }
 
@@ -937,7 +953,7 @@ class depotservice : Service() {
                                         if (pos >= worklist.size) break
                                         val ci = worklist[pos]
                                         val chunk = chunks[ci]
-                                        val needlen = maxOf(chunk.uncompressedLength, chunk.compressedLength)
+                                        val needlen = chunk.uncompressedLength
                                         val dest = when {
                                             needlen <= buffer.size -> buffer
                                             needlen <= 4 * 1024 * 1024 -> {
@@ -1144,9 +1160,11 @@ class depotservice : Service() {
             val srv = pool[(serveridx.getAndIncrement() and 0x7FFFFFFF) % pool.size]
             val hostkey = srv.host.orEmpty()
             try {
-                val res = withTimeout(20000) {
-                    cdn.downloadDepotChunk(depotid, chunk, srv, dest, depotkey)
+                val raw = ByteArray(chunk.compressedLength)
+                withTimeout(20000) {
+                    cdn.downloadDepotChunk(depotid, chunk, srv, raw, null)
                 }
+                val res = DepotChunk.process(chunk, raw, dest, depotkey)
                 failcounts[hostkey]?.set(0)
                 return res to dest
             } catch (e: TimeoutCancellationException) {

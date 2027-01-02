@@ -262,8 +262,9 @@ class appstorage(context: Context) {
     }
 
     fun savetokens(account: String, refresh: String, guard: String): Boolean {
-        val encrefresh = encrypt(refresh, "refreshtoken") ?: return false
-        val encguard = if (guard.isNotEmpty()) encrypt(guard, "guarddata") else null
+        val pair = encryptpair(refresh, "refreshtoken", guard, "guarddata") ?: return false
+        val encrefresh = pair.first
+        val encguard = pair.second
         val ed = secret.edit()
         ed.putString("refreshtoken", encrefresh)
         ed.remove("accesstoken")
@@ -392,14 +393,25 @@ class appstorage(context: Context) {
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    private fun encrypt(plain: String, aad: String): String? {
-        if (plain.isEmpty()) return null
+    private fun encryptpair(
+        firstplain: String,
+        firstaad: String,
+        secondplain: String,
+        secondaad: String
+    ): Pair<String, String?>? {
+        if (firstplain.isEmpty()) return null
         return try {
-            encryptonce(plain, aad)
+            val first = encryptonce(firstplain, firstaad)
+            val second = if (secondplain.isNotEmpty()) encryptonce(secondplain, secondaad) else null
+            first to second
         } catch (t: GeneralSecurityException) {
             Log.w("greedstorage", "encrypt retry after key reset: ${t.javaClass.simpleName}")
             resetkey()
-            runCatching { encryptonce(plain, aad) }.onFailure {
+            runCatching {
+                val first = encryptonce(firstplain, firstaad)
+                val second = if (secondplain.isNotEmpty()) encryptonce(secondplain, secondaad) else null
+                first to second
+            }.onFailure {
                 Log.w("greedstorage", "encrypt failed: ${it.javaClass.simpleName}")
             }.getOrNull()
         } catch (t: Throwable) {

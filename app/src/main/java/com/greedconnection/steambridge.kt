@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
 import `in`.dragonbra.javasteam.base.ClientMsgProtobuf
+import `in`.dragonbra.javasteam.base.IPacketMsg
 import `in`.dragonbra.javasteam.enums.EMsg
 import `in`.dragonbra.javasteam.enums.EOSType
 import `in`.dragonbra.javasteam.enums.EPersonaState
@@ -13,6 +14,7 @@ import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.EAuthSessionGuardType
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesClientserverUserstats.CMsgClientStoreUserStats2
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesClientserverUserstats.CMsgClientStoreUserStatsResponse
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_BeginAppUploadBatch_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_ClientCommitFileUpload_Request
@@ -32,6 +34,7 @@ import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
 import `in`.dragonbra.javasteam.steam.authentication.CredentialsAuthSession
 import `in`.dragonbra.javasteam.steam.authentication.IAuthenticator
 import `in`.dragonbra.javasteam.steam.authentication.IChallengeUrlChanged
+import `in`.dragonbra.javasteam.steam.handlers.ClientMsgHandler
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.GamePlayedInfo
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.PICSRequest
@@ -162,7 +165,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     @Volatile private var logonwait: CompletableDeferred<LoggedOnCallback>? = null
     private val connectmutex = Mutex()
     private val cloudmutex = Mutex()
+    private val cloudjoblock = Any()
     private val achmutex = Mutex()
+    private val storestatswaits = ConcurrentHashMap<Long, CompletableDeferred<EResult>>()
     private val cloudshas = ConcurrentHashMap<String, String>()
     private val cloudmeta = ConcurrentHashMap<String, Pair<Long, Long>>()
     private val sentachbits = ConcurrentHashMap<Int, Int>()
@@ -493,7 +498,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     for (bitnode in bits) {
                         val bname = bitnode["name"].value ?: continue
                         val orig = wanted[bname.lowercase(Locale.ROOT)] ?: continue
-                        val bitindex = bitnode.name?.toIntOrNull() ?: -1
+                        val bitindex = bitnode["bit"].value?.toIntOrNull() ?: bitnode.name?.toIntOrNull() ?: -1
                         if (bitindex !in 0..31) continue
                         val prev = updates[statid]
                             ?: ((cb.stats.firstOrNull { it.statId == statid }?.statValue ?: 0) or (sentachbits[statid] ?: 0))
@@ -525,10 +530,26 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                 .build()
                         )
                     }
-                    sentachbits[statid] = merged
                 }
                 if (changed) {
-                    steam.send(msg)
+                    val jobid = steam.getNextJobID()
+                    msg.sourceJobID = jobid
+                    val waiter = CompletableDeferred<EResult>()
+                    storestatswaits[jobid.value] = waiter
+                    try {
+                        steam.send(msg)
+                        val resp = withTimeout(10000) { waiter.await() }
+                        if (resp != EResult.OK) {
+                            Log.w("greedsteam", "store stats rejected: $resp")
+                            return@safecatch emptySet()
+                        }
+                    } finally {
+                        storestatswaits.remove(jobid.value, waiter)
+                    }
+                }
+                for ((statid, value) in updates) {
+                    val serverval = cb.stats.firstOrNull { it.statId == statid }?.statValue ?: 0
+                    sentachbits[statid] = value or serverval
                 }
                 matched
             }.getOrDefault(emptySet())
@@ -648,6 +669,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                         val dlresp = withTimeout(10000) { cloud.clientFileDownload(dlreq).await() }
                         if (dlresp.result != EResult.OK) return@safecatch
                         val dl = dlresp.body
+                        if (dl.isExplicitDelete || dl.encrypted) return@safecatch
                         val url = validatecloudurl(dl.useHttps, dl.urlHost, dl.urlPath) ?: return@safecatch
                         val reqb = Request.Builder().url(url).get()
                         for (hdr in dl.requestHeadersList) {
@@ -713,12 +735,22 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     }
 
     private fun triggercloudupload(gen: Int) {
-        if (clouduploadjob?.isActive == true) return
-        val job = sessionscope.launch(start = CoroutineStart.LAZY) {
-            runcloudupload(gen)
+        synchronized(cloudjoblock) {
+            if (clouduploadjob?.isActive == true) return
+            val job = sessionscope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    runcloudupload(gen)
+                } finally {
+                    val rerun = synchronized(cloudjoblock) {
+                        clouduploadjob = null
+                        sessiongen.get() == gen && cloudpendingdir != null
+                    }
+                    if (rerun) triggercloudupload(gen)
+                }
+            }
+            clouduploadjob = job
+            job.start()
         }
-        clouduploadjob = job
-        job.start()
     }
 
     fun synccloudup(savedir: File, immediate: Boolean = false) {
@@ -968,6 +1000,17 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 builder.withProtocolTypes(EnumSet.of(ProtocolTypes.WEB_SOCKET, ProtocolTypes.TCP))
             }
             val steam = SteamClient(config)
+            steam.addHandler(object : ClientMsgHandler() {
+                override fun handleMsg(packetMsg: IPacketMsg) {
+                    if (packetMsg.msgType != EMsg.ClientStoreUserStatsResponse) return
+                    val resp = ClientMsgProtobuf<CMsgClientStoreUserStatsResponse.Builder>(
+                        CMsgClientStoreUserStatsResponse::class.java,
+                        packetMsg
+                    )
+                    val res = EResult.from(resp.body.eresult) ?: EResult.Fail
+                    storestatswaits.remove(resp.targetJobID.value)?.complete(res)
+                }
+            })
             val mgr = CallbackManager(steam)
 
             mgr.subscribe(ConnectedCallback::class.java) {
@@ -977,7 +1020,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
 
             mgr.subscribe(DisconnectedCallback::class.java) { cb ->
                 Log.w("greedsteam", "cm disconnected user=${cb.isUserInitiated}")
-                connectedwait?.complete(false)
+                if (!cb.isUserInitiated) connectedwait?.complete(false)
                 logonwait?.cancel()
                 val wasonline = mutablestate.value.signedin
                 mutablestate.update { it.copy(connection = connstate.offline) }
@@ -1380,6 +1423,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 result.result == EResult.AccountLogonDenied
             ) {
                 storage.clearsession()
+                clearsessionstate()
                 mutablestate.update {
                     steamstate(errorkind = autherrorkind.expired)
                 }
@@ -1627,7 +1671,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         mutablestate.update {
             it.copy(
                 installeddepot = depotid,
-                updateavailable = false
+                updateavailable = depotid != currentlang.depotid
             )
         }
     }
@@ -1677,13 +1721,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         }.getOrNull()
     }
 
-    fun signout() {
-        userlogout = true
+    private fun clearsessionstate() {
         playingflag = false
-        elsewherecount = 0
         sessiongen.incrementAndGet()
-        restorejob?.cancel()
-        restorejob = null
         val oldsession = sessionscope
         sessionscope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         oldsession.cancel()
@@ -1691,20 +1731,32 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         playstopjob = null
         syncjob = null
         clouddebouncejob = null
-        clouduploadjob = null
-        reconnectjob?.cancel()
-        reconnectjob = null
-        authjob?.cancel()
-        qrjob?.cancel()
-        cloudpendingdir = null
+        synchronized(cloudjoblock) {
+            clouduploadjob = null
+            cloudpendingdir = null
+        }
         cloudretried = false
         cloudshas.clear()
         cloudmeta.clear()
         sentachbits.clear()
+        storestatswaits.values.forEach { it.cancel() }
+        storestatswaits.clear()
+        licenses = emptyList()
+    }
+
+    fun signout() {
+        userlogout = true
+        elsewherecount = 0
+        restorejob?.cancel()
+        restorejob = null
+        reconnectjob?.cancel()
+        reconnectjob = null
+        authjob?.cancel()
+        qrjob?.cancel()
+        clearsessionstate()
         pendingcode?.cancel(true)
         pendingcode = null
         activesession = null
-        licenses = emptyList()
         connectedwait?.cancel()
         connectedwait = null
         logonwait?.cancel()

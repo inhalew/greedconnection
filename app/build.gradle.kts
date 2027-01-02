@@ -95,7 +95,7 @@ dependencies {
     implementation("in.dragonbra:javasteam:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
     implementation("com.google.protobuf:protobuf-java:4.31.1")
-    implementation("com.github.luben:zstd-jni:1.5.7-2@aar")
+    implementation("com.github.luben:zstd-jni:1.5.7-6@aar")
     implementation("org.bouncycastle:bcprov-jdk18on:1.80")
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-jdk8:1.9.0")

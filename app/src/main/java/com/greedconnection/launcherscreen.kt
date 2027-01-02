@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -173,6 +175,7 @@ fun launcherscreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbar) }
     ) { innerpadding ->
         Box(
@@ -360,7 +363,7 @@ fun launcherscreen(
                 showsettings = false
                 if (steam.connection == connstate.offline) {
                     onreconnect()
-                } else {
+                } else if (steam.connection == connstate.connected) {
                     onrefreshsteam()
                     scope.launch { snackbar.showSnackbar(text.snackrefreshed) }
                 }
@@ -384,7 +387,7 @@ fun launcherscreen(
                         showuninstallconfirm = false
                         onuninstall { ok ->
                             scope.launch {
-                                snackbar.showSnackbar(if (ok) text.snackremoved else text.snackverifyfail)
+                                snackbar.showSnackbar(if (ok) text.snackremoved else text.snackremovefail)
                             }
                         }
                     }
@@ -425,13 +428,14 @@ private fun actionblock(
 ) {
     val download by downloadhub.state.collectAsStateWithLifecycle()
     if (steam.owned == null) {
+        val waitingsync = steam.connection != connstate.offline && (steam.connection == connstate.connecting || steam.syncing)
         Text(
-            text = if (steam.connection == connstate.offline) text.connoffline else text.checkinglib,
+            text = if (waitingsync) text.checkinglib else text.connoffline,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(10.dp))
-        if (steam.connection == connstate.offline) {
+        if (!waitingsync) {
             OutlinedButton(
                 onClick = onrefresh,
                 shape = RoundedCornerShape(controlradius),
