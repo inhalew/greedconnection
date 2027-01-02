@@ -29,6 +29,7 @@ Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](https://t.me/barpyf
 - **Full Steam integration**: live playtime tracking, achievement unlocking, Steam Cloud save sync compatible with PC saves, offline sync queue etc.
 - **Display and performance controls**: aspect ratio (`4:3 Fit`, `Fill`, `Stretch`), render resolution (`1280×960`, `960×720`, `640×480`), orientation, viewport scale, cutout toggle, memory saver
 - **Interface languages**: English, Japanese, Simplified Chinese, Korean (auto-detected from system locale)
+- And more!!
 
 ## Touch controls
 
