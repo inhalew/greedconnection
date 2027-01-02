@@ -333,6 +333,39 @@ safeasync(els[j].play());
 }
 }catch(e){}
 };
+function stopmedia(el){
+if(!el)return;
+if(el.tagName==="VIDEO"||el.tagName==="AUDIO"){
+el.greedremoved=true;
+try{el.pause();}catch(e){}
+try{el.muted=true;}catch(e){}
+try{el.removeAttribute("src");}catch(e){}
+try{var srcs=el.querySelectorAll("source");for(var i=0;i<srcs.length;i++)srcs[i].removeAttribute("src");}catch(e){}
+try{el.load();}catch(e){}
+}else if(el.querySelectorAll){
+var ms=el.querySelectorAll("video,audio");
+for(var j=0;j<ms.length;j++)stopmedia(ms[j]);
+}
+}
+if(window.HTMLMediaElement&&window.HTMLMediaElement.prototype&&window.HTMLMediaElement.prototype.play&&!window.HTMLMediaElement.prototype.play.greedhooked){
+var origmplay=window.HTMLMediaElement.prototype.play;
+window.HTMLMediaElement.prototype.play=function(){
+if(this.greedremoved){
+try{this.pause();}catch(e){}
+return Promise.resolve();
+}
+return origmplay.apply(this,arguments);
+};
+window.HTMLMediaElement.prototype.play.greedhooked=true;
+}
+if(window.Element&&window.Element.prototype&&window.Element.prototype.remove&&!window.Element.prototype.remove.greedhooked){
+var origelrem=window.Element.prototype.remove;
+window.Element.prototype.remove=function(){
+stopmedia(this);
+return origelrem.apply(this,arguments);
+};
+window.Element.prototype.remove.greedhooked=true;
+}
 window.greedstopaudio=function(){
 try{
 if(window.Howler){
@@ -764,6 +797,28 @@ return entry.greedreloading;
 }
 function hookengine(){
 patchtap();
+if(window.${'$'}&&window.${'$'}.fn&&window.${'$'}.fn.remove&&!window.${'$'}.fn.remove.greedhooked){
+var origjqrem=window.${'$'}.fn.remove;
+window.${'$'}.fn.remove=function(sel){
+var targets=sel?this.filter(sel):this;
+targets.each(function(){stopmedia(this);});
+return origjqrem.apply(this,arguments);
+};
+window.${'$'}.fn.remove.greedhooked=true;
+}
+if(window.${'$'}&&window.${'$'}.fn&&window.${'$'}.fn.empty&&!window.${'$'}.fn.empty.greedhooked){
+var origjqempty=window.${'$'}.fn.empty;
+window.${'$'}.fn.empty=function(){
+this.each(function(){
+if(this.querySelectorAll){
+var ms=this.querySelectorAll("video,audio");
+for(var i=0;i<ms.length;i++)stopmedia(ms[i]);
+}
+});
+return origjqempty.apply(this,arguments);
+};
+window.${'$'}.fn.empty.greedhooked=true;
+}
 if(window.tyrano&&window.tyrano.base&&!window.tyrano.base.greedhooked){
 window.tyrano.base.greedhooked=true;
 window.tyrano.base._fitBaseSize=function(w,h){
@@ -1197,7 +1252,7 @@ var blendok=mt&&mt.layermode&&mt.layermode.greedhooked&&mt.free_layermode&&mt.fr
 var apngtagok=mt&&mt.play_apng&&mt.play_apng.greedhooked&&mt.free_apng&&mt.free_apng.greedhooked&&mt.position&&mt.position.greedhooked&&(!mt.chara_hide_all||mt.chara_hide_all.greedhooked);
 var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked);
 var layerok=kl&&kl.setLayerHtml&&kl.setLayerHtml.greedhooked&&kl.greedgethook;
-var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed;
+var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&window.${'$'}.fn&&window.${'$'}.fn.remove&&window.${'$'}.fn.remove.greedhooked;
 if(!(baseok&&playok&&loadok&&blendok&&apngtagok&&apngok&&layerok&&tapok)&&hookticks<280){
 setTimeout(schedulehook,hookticks<50?100:500);
 }
