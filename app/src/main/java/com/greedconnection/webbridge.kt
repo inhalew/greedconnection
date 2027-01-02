@@ -441,42 +441,7 @@ activateAchievement:function(n){if(n!=null)b.activateAchievement(String(n));retu
 triggerScreenshot:function(){return Promise.resolve();},
 log:function(){return Promise.resolve();}
 };
-function closebitmap(img){
-if(img&&typeof img.close==="function"){
-try{img.close();}catch(e){}
-}
-}
-function closeimages(list){
-if(!Array.isArray(list))return;
-for(var i=0;i<list.length;i++)closebitmap(list[i]);
-}
-function readpngsize(blob){
-if(!blob||!blob.slice)return Promise.resolve(null);
-return blob.slice(0,24).arrayBuffer().then(function(ab){
-if(!ab||ab.byteLength<24)return null;
-var v=new DataView(ab);
-if(v.getUint32(0)!==0x89504e47||v.getUint32(12)!==0x49484452)return null;
-var w=v.getUint32(16),h=v.getUint32(20);
-return (w>0&&h>0)?{w:w,h:h}:null;
-}).catch(function(){return null;});
-}
 function decodeframe(blob){
-if(typeof window.createImageBitmap==="function"){
-if(cfg.res<0.99){
-return readpngsize(blob).then(function(sz){
-if(sz&&sz.w>16&&sz.h>16){
-var rw=Math.max(1,Math.round(sz.w*cfg.res));
-var rh=Math.max(1,Math.round(sz.h*cfg.res));
-return window.createImageBitmap(blob,{resizeWidth:rw,resizeHeight:rh,resizeQuality:"medium"});
-}
-return window.createImageBitmap(blob);
-}).catch(function(){return decodeframeimg(blob);});
-}
-return window.createImageBitmap(blob).catch(function(){return decodeframeimg(blob);});
-}
-return decodeframeimg(blob);
-}
-function decodeframeimg(blob){
 return new Promise(function(res,rej){
 var u=URL.createObjectURL(blob);
 var img=new Image();
@@ -493,23 +458,7 @@ img.src=u;
 });
 }
 function decodeframes(frames){
-var out=new Array(frames.length);
-var failed=false;
-return Promise.all(frames.map(function(fr,idx){
-return decodeframe(fr.blob).then(function(img){
-if(failed){
-closebitmap(img);
-return;
-}
-out[idx]=img;
-});
-})).then(function(){
-return out;
-},function(err){
-failed=true;
-closeimages(out);
-throw err;
-});
+return Promise.all(frames.map(function(fr){return decodeframe(fr.blob);}));
 }
 function applylayout(w,h){
 var vw=window.innerWidth||document.documentElement.clientWidth;
@@ -843,8 +792,6 @@ if(idx>=queue.length)return Promise.resolve();
 var item=queue[idx++];
 return readAsArrayBuffer(item.path).then(decodeapngbuffer).then(function(parsed){
 if(parsed){
-var old=self.apngs[item.name];
-if(old&&old.images)closeimages(old.images);
 self.apngs[item.name]=parsed;
 }
 }).catch(function(){}).then(next);
