@@ -1,7 +1,9 @@
 package com.greedconnection
 
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.util.Log
 import `in`.dragonbra.javasteam.base.ClientMsgProtobuf
 import `in`.dragonbra.javasteam.enums.EMsg
@@ -67,16 +69,19 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -142,23 +147,29 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
 
     @Volatile private var client: SteamClient? = null
     @Volatile private var manager: CallbackManager? = null
-    private var loopjob: Job? = null
-    private var authjob: Job? = null
-    private var qrjob: Job? = null
-    private var syncjob: Job? = null
-    private var clouddebouncejob: Job? = null
-    private var playjob: Job? = null
-    private var playstopjob: Job? = null
-    private var reconnectjob: Job? = null
+    private val clientlock = Any()
+    @Volatile private var loopjob: Job? = null
+    @Volatile private var restorejob: Job? = null
+    @Volatile private var authjob: Job? = null
+    @Volatile private var qrjob: Job? = null
+    @Volatile private var syncjob: Job? = null
+    @Volatile private var clouddebouncejob: Job? = null
+    @Volatile private var clouduploadjob: Job? = null
+    @Volatile private var playjob: Job? = null
+    @Volatile private var playstopjob: Job? = null
+    @Volatile private var reconnectjob: Job? = null
 
     @Volatile private var connectedwait: CompletableDeferred<Boolean>? = null
     @Volatile private var logonwait: CompletableDeferred<LoggedOnCallback>? = null
     private val connectmutex = Mutex()
     private val cloudmutex = Mutex()
+    private val achmutex = Mutex()
     private val cloudshas = ConcurrentHashMap<String, String>()
-    private val cloudmtimes = ConcurrentHashMap<String, Long>()
+    private val cloudmeta = ConcurrentHashMap<String, Pair<Long, Long>>()
+    private val sentachbits = ConcurrentHashMap<Int, Int>()
     private val achschemacache = ConcurrentHashMap<String, List<CPlayer_GetGameAchievements_Response.Achievement>>()
-    private val cryptoinit = AtomicBoolean(false)
+    private var cryptoinit = false
+    private var netcallbackregistered = false
     @Volatile private var cloudhttp: OkHttpClient? = null
     @Volatile private var cloudpendingdir: File? = null
     @Volatile private var cloudretried = false
@@ -173,12 +184,35 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     @Volatile private var activesession: CredentialsAuthSession? = null
     @Volatile private var guardtype = EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode
 
+    @Synchronized
     private fun ensurecrypto() {
-        if (cryptoinit.compareAndSet(false, true)) {
+        if (!cryptoinit) {
             runCatching {
                 Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
                 Security.addProvider(BouncyCastleProvider())
             }
+            cryptoinit = true
+        }
+    }
+
+    @Synchronized
+    private fun registernetworkcallback() {
+        if (netcallbackregistered) return
+        val cm = appctx.getSystemService(ConnectivityManager::class.java) ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val cur = mutablestate.value
+                    if (cur.signedin && cur.connection == connstate.offline && !userlogout && elsewherecount < 2) {
+                        reconnectdelay = 3000L
+                        reconnect(manual = false)
+                    }
+                }
+            })
+            netcallbackregistered = true
         }
     }
 
@@ -205,6 +239,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
     private suspend inline fun <T> safecatch(block: () -> T): Result<T> {
         return try {
             Result.success(block())
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(e)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -223,6 +260,8 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
 
     fun restore(lang: applang) {
         currentlang = lang
+        registernetworkcallback()
+        val gen = sessiongen.get()
         val preview = storage.loadsessionpreview()
         val saveddepot = storage.loadinstalleddepot()
         if (preview != null) {
@@ -242,17 +281,25 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 )
             }
         }
-        scope.launch {
+        restorejob?.cancel()
+        restorejob = scope.launch {
             ensurecrypto()
+            if (sessiongen.get() != gen || userlogout || authjob?.isActive == true || qrjob?.isActive == true) {
+                return@launch
+            }
             var instdepot = storage.loadinstalleddepot()
             val installed = gamefiles.isinstalled(appctx)
             if (instdepot == 0 && installed) {
                 instdepot = defaultdepotid
                 storage.saveinstalleddepot(instdepot)
             }
-            val langmismatch = installed && instdepot > 0 && instdepot != lang.depotid
+            val langmismatch = installed && instdepot > 0 && instdepot != currentlang.depotid
             val saved = storage.loadsession()
+            if (sessiongen.get() != gen || userlogout || authjob?.isActive == true || qrjob?.isActive == true) {
+                return@launch
+            }
             if (saved == null) {
+                if (preview != null) storage.clearsession(sync = true)
                 mutablestate.update {
                     steamstate(installeddepot = instdepot, updateavailable = langmismatch)
                 }
@@ -274,7 +321,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     updateavailable = langmismatch
                 )
             }
-            reconnect()
+            reconnect(manual = false)
         }
     }
 
@@ -361,15 +408,13 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         playstopjob?.cancel()
         playstopjob = null
         if (active) {
-            sessionscope.launch {
-                val steam = client
-                if (steam != null && steam.isConnected && mutablestate.value.connection == connstate.connected) {
-                    safecatch { sendplaying(steam, true) }
-                } else if (mutablestate.value.signedin && !userlogout && reconnectjob?.isActive != true) {
-                    reconnect()
-                }
-            }
             playjob = sessionscope.launch {
+                val initsteam = client
+                if (initsteam != null && initsteam.isConnected && mutablestate.value.connection == connstate.connected) {
+                    safecatch { sendplaying(initsteam, true) }
+                } else if (mutablestate.value.signedin && !userlogout && reconnectjob?.isActive != true) {
+                    reconnect(manual = false)
+                }
                 var ticks = 0
                 while (isActive && playingflag) {
                     delay(45000L)
@@ -407,74 +452,88 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         storage.addpendingachievement(achname)
         sessionscope.launch {
             if (sessiongen.get() != gen) return@launch
-            if (storeachievement(achname, gen)) {
-                if (sessiongen.get() == gen) {
-                    storage.removependingachievement(achname)
-                    delay(800)
-                    if (sessiongen.get() == gen) refreshdata()
-                }
+            val stored = storeachievements(listOf(achname), gen)
+            if (stored.isNotEmpty() && sessiongen.get() == gen) {
+                for (name in stored) storage.removependingachievement(name)
+                delay(800)
+                if (sessiongen.get() == gen) refreshdata()
             }
         }
     }
 
-    private suspend fun storeachievement(achname: String, gen: Int): Boolean {
-        return safecatch {
-            if (sessiongen.get() != gen) return false
-            val steam = client ?: return false
-            val sid = mutablestate.value.steamid
-            if (!steam.isConnected || sid == 0L) return false
-            val userstats = steam.getHandler(SteamUserStats::class.java) ?: return false
-            val cb = withTimeout(10000) { userstats.getUserStats(targetappid, SteamID(sid)).await() }
-            if (cb.result != EResult.OK) return false
-            val schema = cb.schemaKeyValues ?: return false
-            val statnodes = schema["stats"].children
-            if (statnodes.isEmpty()) return false
-            var statid = -1
-            var bitindex = -1
-            for (statnode in statnodes) {
-                val bits = statnode["bits"].children
-                for (bitnode in bits) {
-                    val name = bitnode["name"].value
-                    if (name.equals(achname, ignoreCase = true)) {
-                        statid = statnode.name?.toIntOrNull() ?: -1
-                        bitindex = bitnode.name?.toIntOrNull() ?: -1
-                        break
+    private suspend fun storeachievements(names: Collection<String>, gen: Int): Set<String> {
+        if (names.isEmpty()) return emptySet()
+        return achmutex.withLock {
+            safecatch {
+                if (sessiongen.get() != gen) return@safecatch emptySet()
+                val steam = client ?: return@safecatch emptySet()
+                val sid = mutablestate.value.steamid
+                if (!steam.isConnected || sid == 0L) return@safecatch emptySet()
+                val userstats = steam.getHandler(SteamUserStats::class.java) ?: return@safecatch emptySet()
+                val cb = withTimeout(10000) { userstats.getUserStats(targetappid, SteamID(sid)).await() }
+                if (cb.result != EResult.OK) return@safecatch emptySet()
+                val schema = cb.schemaKeyValues ?: return@safecatch emptySet()
+                val statnodes = schema["stats"].children
+                if (statnodes.isEmpty()) return@safecatch emptySet()
+                val wanted = names.associateBy { it.lowercase(Locale.ROOT) }
+                val updates = HashMap<Int, Int>()
+                val matched = HashSet<String>()
+                for (statnode in statnodes) {
+                    val statid = statnode.name?.toIntOrNull() ?: continue
+                    if (statid < 0) continue
+                    val bits = statnode["bits"].children
+                    for (bitnode in bits) {
+                        val bname = bitnode["name"].value ?: continue
+                        val orig = wanted[bname.lowercase(Locale.ROOT)] ?: continue
+                        val bitindex = bitnode.name?.toIntOrNull() ?: -1
+                        if (bitindex !in 0..31) continue
+                        val prev = updates[statid]
+                            ?: ((cb.stats.firstOrNull { it.statId == statid }?.statValue ?: 0) or (sentachbits[statid] ?: 0))
+                        updates[statid] = prev or (1 shl bitindex)
+                        matched.add(orig)
                     }
                 }
-                if (statid >= 0) break
-            }
-            if (statid < 0 || bitindex !in 0..31) return false
-            val existing = cb.stats.firstOrNull { it.statId == statid }?.statValue ?: 0
-            val updated = existing or (1 shl bitindex)
-            if (updated == existing) return true
-            if (sessiongen.get() != gen) return false
-            val msg = ClientMsgProtobuf<CMsgClientStoreUserStats2.Builder>(
-                CMsgClientStoreUserStats2::class.java,
-                EMsg.ClientStoreUserStats2
-            )
-            msg.body.gameId = targetappid.toLong()
-            msg.body.settorSteamId = sid
-            msg.body.setteeSteamId = sid
-            msg.body.crcStats = cb.crcStats
-            msg.body.explicitReset = false
-            msg.body.addStats(
-                CMsgClientStoreUserStats2.Stats.newBuilder()
-                    .setStatId(statid)
-                    .setStatValue(updated)
-                    .build()
-            )
-            steam.send(msg)
-            true
-        }.getOrDefault(false)
+                if (matched.isEmpty()) return@safecatch emptySet()
+                if (sessiongen.get() != gen) return@safecatch emptySet()
+                var changed = false
+                val msg = ClientMsgProtobuf<CMsgClientStoreUserStats2.Builder>(
+                    CMsgClientStoreUserStats2::class.java,
+                    EMsg.ClientStoreUserStats2
+                )
+                msg.body.gameId = targetappid.toLong()
+                msg.body.settorSteamId = sid
+                msg.body.setteeSteamId = sid
+                msg.body.crcStats = cb.crcStats
+                msg.body.explicitReset = false
+                for ((statid, value) in updates) {
+                    val serverval = cb.stats.firstOrNull { it.statId == statid }?.statValue ?: 0
+                    val merged = value or serverval
+                    if (merged != serverval) {
+                        changed = true
+                        msg.body.addStats(
+                            CMsgClientStoreUserStats2.Stats.newBuilder()
+                                .setStatId(statid)
+                                .setStatValue(merged)
+                                .build()
+                        )
+                    }
+                    sentachbits[statid] = merged
+                }
+                if (changed) {
+                    steam.send(msg)
+                }
+                matched
+            }.getOrDefault(emptySet())
+        }
     }
 
     private suspend fun flushpending(gen: Int) {
         if (sessiongen.get() != gen) return
         val pendingach = storage.loadpendingachievements()
-        for (name in pendingach) {
-            if (sessiongen.get() != gen) return
-            if (storeachievement(name, gen)) {
-                storage.removependingachievement(name)
+        if (pendingach.isNotEmpty()) {
+            val done = storeachievements(pendingach, gen)
+            if (sessiongen.get() == gen) {
+                for (name in done) storage.removependingachievement(name)
             }
         }
         val sid = mutablestate.value.steamid
@@ -530,6 +589,12 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
 
     private fun fileshahex(file: File): String? = fileshabytes(file)?.let { hexsha(it) }
 
+    private fun normalizecloudkey(raw: String): String {
+        val clean = raw.replace('\\', '/').removePrefix("%AppInstallDir%/").removePrefix("./").trimStart('/')
+        val base = clean.substringAfterLast('/')
+        return if (clean.startsWith("_storage/")) clean else "_storage/$base"
+    }
+
     suspend fun syncclouddown(savedir: File) {
         if (!storage.loadsettings().cloudsaves) return
         val gen = sessiongen.get()
@@ -548,84 +613,89 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     val sha = rf.fileSha.orEmpty().lowercase(Locale.ROOT)
                     if (!rel.endsWith(".sav", ignoreCase = true)) continue
                     val local = resolvecloudlocal(savedir, rel) ?: continue
+                    val cachekey = "_storage/${local.name}"
                     val remotems = rf.timestamp * 1000L
                     if (local.exists()) {
                         val mtime = local.lastModified()
-                        if (sha.length == 40 && cloudshas[rel] == sha && cloudmtimes[rel] == mtime) {
+                        val flen = local.length()
+                        val cached = cloudmeta[cachekey]
+                        if (sha.length == 40 && cloudshas[cachekey] == sha && cached != null && cached.first == flen && cached.second == mtime) {
                             continue
                         }
                         val localsha = fileshahex(local)
                         if (sha.length == 40 && localsha == sha) {
-                            cloudshas[rel] = sha
-                            cloudmtimes[rel] = mtime
+                            cloudshas[cachekey] = sha
+                            cloudmeta[cachekey] = flen to mtime
                             continue
                         }
                         if (mtime >= remotems - 2000L) {
                             continue
                         }
                     }
-                    val dlreq = CCloud_ClientFileDownload_Request.newBuilder()
-                        .setAppid(targetappid)
-                        .setFilename(rf.filename)
-                        .build()
-                    val dlresp = withTimeout(10000) { cloud.clientFileDownload(dlreq).await() }
-                    if (dlresp.result != EResult.OK) continue
-                    val dl = dlresp.body
-                    val url = validatecloudurl(dl.useHttps, dl.urlHost, dl.urlPath) ?: continue
-                    val reqb = Request.Builder().url(url).get()
-                    for (hdr in dl.requestHeadersList) {
-                        reqb.addHeader(hdr.name, hdr.value)
-                    }
-                    val call = http.newCall(reqb.build())
-                    val cancelhandle = currentCoroutineContext().job.invokeOnCompletion {
-                        runCatching { call.cancel() }
-                    }
-                    val tmp = File(local.parentFile ?: savedir, "${local.name}.tmp")
-                    try {
-                        call.execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val body = resp.body
-                                local.parentFile?.mkdirs()
-                                val md = MessageDigest.getInstance("SHA-1")
-                                var totalread = 0L
-                                var oversize = false
-                                val buf = ByteArray(32768)
-                                FileOutputStream(tmp).use { fos ->
-                                    body.byteStream().use { input ->
-                                        while (true) {
-                                            val n = input.read(buf)
-                                            if (n <= 0) break
-                                            totalread += n.toLong()
-                                            if (totalread > maxcloudsize) {
-                                                oversize = true
-                                                break
+                    safecatch {
+                        val dlreq = CCloud_ClientFileDownload_Request.newBuilder()
+                            .setAppid(targetappid)
+                            .setFilename(rf.filename)
+                            .build()
+                        val dlresp = withTimeout(10000) { cloud.clientFileDownload(dlreq).await() }
+                        if (dlresp.result != EResult.OK) return@safecatch
+                        val dl = dlresp.body
+                        val url = validatecloudurl(dl.useHttps, dl.urlHost, dl.urlPath) ?: return@safecatch
+                        val reqb = Request.Builder().url(url).get()
+                        for (hdr in dl.requestHeadersList) {
+                            reqb.addHeader(hdr.name, hdr.value)
+                        }
+                        val call = http.newCall(reqb.build())
+                        val cancelhandle = currentCoroutineContext().job.invokeOnCompletion {
+                            runCatching { call.cancel() }
+                        }
+                        val tmp = File(local.parentFile ?: savedir, "${local.name}.tmp")
+                        try {
+                            call.execute().use { resp ->
+                                if (resp.isSuccessful) {
+                                    val body = resp.body
+                                    local.parentFile?.mkdirs()
+                                    val md = MessageDigest.getInstance("SHA-1")
+                                    var totalread = 0L
+                                    var oversize = false
+                                    val buf = ByteArray(32768)
+                                    FileOutputStream(tmp).use { fos ->
+                                        body.byteStream().use { input ->
+                                            while (true) {
+                                                val n = input.read(buf)
+                                                if (n <= 0) break
+                                                totalread += n.toLong()
+                                                if (totalread > maxcloudsize) {
+                                                    oversize = true
+                                                    break
+                                                }
+                                                md.update(buf, 0, n)
+                                                fos.write(buf, 0, n)
                                             }
-                                            md.update(buf, 0, n)
-                                            fos.write(buf, 0, n)
                                         }
+                                        if (!oversize) fos.flush()
                                     }
-                                    if (!oversize) fos.flush()
-                                }
-                                val dlsha = hexsha(md.digest())
-                                val shamatch = sha.length != 40 || dlsha == sha
-                                if (!oversize && shamatch && sessiongen.get() == gen) {
-                                    synchronized(gamefiles.savelock) {
-                                        if (!tmp.renameTo(local)) {
-                                            tmp.copyTo(local, overwrite = true)
-                                            tmp.delete()
+                                    val dlsha = hexsha(md.digest())
+                                    val shamatch = sha.length != 40 || dlsha == sha
+                                    if (!oversize && shamatch && sessiongen.get() == gen) {
+                                        synchronized(gamefiles.savelock) {
+                                            if (!tmp.renameTo(local)) {
+                                                tmp.copyTo(local, overwrite = true)
+                                                tmp.delete()
+                                            }
+                                            local.setLastModified(remotems)
                                         }
-                                        local.setLastModified(remotems)
+                                        cloudshas[cachekey] = dlsha
+                                        cloudmeta[cachekey] = local.length() to local.lastModified()
+                                    } else {
+                                        tmp.delete()
                                     }
-                                    cloudshas[rel] = dlsha
-                                    cloudmtimes[rel] = local.lastModified()
-                                } else {
-                                    tmp.delete()
                                 }
                             }
+                        } finally {
+                            cancelhandle.dispose()
+                            if (tmp.exists()) tmp.delete()
                         }
-                    } finally {
-                        cancelhandle.dispose()
-                        if (tmp.exists()) tmp.delete()
                     }
                 }
             }.onFailure {
@@ -644,6 +714,15 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         return sb.toString()
     }
 
+    private fun triggercloudupload(gen: Int) {
+        if (clouduploadjob?.isActive == true) return
+        val job = sessionscope.launch(start = CoroutineStart.LAZY) {
+            runcloudupload(gen)
+        }
+        clouduploadjob = job
+        job.start()
+    }
+
     fun synccloudup(savedir: File, immediate: Boolean = false) {
         if (!storage.loadsettings().cloudsaves) return
         val gen = sessiongen.get()
@@ -651,15 +730,18 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         cloudpendingdir = savedir
         cloudretried = false
         clouddebouncejob?.cancel()
-        clouddebouncejob = sessionscope.launch {
-            if (!immediate) delay(4000L)
-            runcloudupload(gen)
+        if (immediate) {
+            clouddebouncejob = null
+            triggercloudupload(gen)
+        } else {
+            clouddebouncejob = sessionscope.launch {
+                delay(4000L)
+                triggercloudupload(gen)
+            }
         }
     }
 
     private suspend fun runcloudupload(gen: Int) {
-        var needretry = false
-        var retryref: File? = null
         cloudmutex.withLock {
             while (sessiongen.get() == gen) {
                 val savedir = cloudpendingdir ?: break
@@ -679,9 +761,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     safecatch {
                         val list = enumerateallcloud(cloud).orEmpty()
                         for (rf in list) {
-                            val rel = rf.filename.replace('\\', '/').trimStart('/')
+                            val key = normalizecloudkey(rf.filename)
                             val sha = rf.fileSha.orEmpty().lowercase(Locale.ROOT)
-                            if (sha.isNotEmpty()) cloudshas[rel] = sha
+                            if (sha.isNotEmpty()) cloudshas[key] = sha
                         }
                     }
                 }
@@ -691,6 +773,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     if (sessiongen.get() == gen) storage.setpendingcloud(false)
                     continue
                 }
+                val nowms = System.currentTimeMillis()
                 val candidates = mutableListOf<Pair<String, File>>()
                 for (f in savfiles) {
                     if (sessiongen.get() != gen) return
@@ -698,11 +781,14 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     val mtime = f.lastModified()
                     val flen = f.length()
                     if (!f.exists() || flen > maxcloudsize) continue
-                    if (cloudmtimes[cloudname] == mtime && cloudshas[cloudname] != null) continue
+                    val cached = cloudmeta[cloudname]
+                    if (cached != null && cached.first == flen && cached.second == mtime && nowms - mtime >= 2000L && cloudshas[cloudname] != null) {
+                        continue
+                    }
                     val shabytes = fileshabytes(f) ?: continue
                     val hex = hexsha(shabytes)
                     if (cloudshas[cloudname] == hex) {
-                        cloudmtimes[cloudname] = mtime
+                        cloudmeta[cloudname] = flen to mtime
                         continue
                     }
                     candidates.add(cloudname to f)
@@ -712,7 +798,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     continue
                 }
                 var batchid = 0L
+                var attempted = 0
                 var okcount = 0
+                var failed = false
                 try {
                     val batchreq = CCloud_BeginAppUploadBatch_Request.newBuilder()
                         .setAppid(targetappid)
@@ -721,98 +809,106 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                         .build()
                     val batchresp = withTimeout(10000) { cloud.beginAppUploadBatch(batchreq).await() }
                     if (batchresp.result != EResult.OK) {
-                        needretry = true
-                        retryref = savedir
-                        break
+                        failed = true
+                    } else {
+                        batchid = batchresp.body.batchId
+                        if (batchid == 0L) {
+                            failed = true
+                        }
                     }
-                    batchid = batchresp.body.batchId
-                    if (batchid == 0L) {
-                        needretry = true
-                        retryref = savedir
-                        break
-                    }
-                    val octet = "application/octet-stream".toMediaType()
-                    for ((cloudname, file) in candidates) {
-                        if (sessiongen.get() != gen) break
-                        val snapshot = synchronized(gamefiles.savelock) {
-                            if (!file.exists() || file.length() > maxcloudsize) null
-                            else file.readBytes() to file.lastModified()
-                        } ?: continue
-                        val data = snapshot.first
-                        val mtime = snapshot.second
-                        val stamp = mtime / 1000L
-                        val sha = MessageDigest.getInstance("SHA-1").digest(data)
-                        val beginreq = CCloud_ClientBeginFileUpload_Request.newBuilder()
-                            .setAppid(targetappid)
-                            .setFilename(cloudname)
-                            .setFileSize(data.size)
-                            .setRawFileSize(data.size)
-                            .setFileSha(ByteString.copyFrom(sha))
-                            .setTimeStamp(stamp)
-                            .setPlatformsToSync(-1)
-                            .setUploadBatchId(batchid)
-                            .build()
-                        val beginrpc = withTimeout(10000) { cloud.clientBeginFileUpload(beginreq).await() }
-                        if (beginrpc.result != EResult.OK) continue
-                        var allblocks = true
-                        try {
-                            for (blk in beginrpc.body.blockRequestsList) {
-                                if (sessiongen.get() != gen) {
-                                    allblocks = false
-                                    break
-                                }
-                                val url = validatecloudurl(blk.useHttps, blk.urlHost, blk.urlPath)
-                                val off = blk.blockOffset
-                                val blen = blk.blockLength
-                                if (url == null || off < 0L || blen <= 0 || off > data.size.toLong() - blen.toLong()) {
-                                    allblocks = false
-                                    break
-                                }
-                                val body = data.toRequestBody(octet, off.toInt(), blen)
-                                val reqb = Request.Builder().url(url).put(body)
-                                for (hdr in blk.requestHeadersList) {
-                                    reqb.addHeader(hdr.name, hdr.value)
-                                }
-                                val call = http.newCall(reqb.build())
-                                val cancelhandle = currentCoroutineContext().job.invokeOnCompletion {
-                                    runCatching { call.cancel() }
-                                }
-                                try {
-                                    call.execute().use { resp ->
-                                        if (!resp.isSuccessful) allblocks = false
+                    if (!failed) {
+                        val octet = "application/octet-stream".toMediaType()
+                        for ((cloudname, file) in candidates) {
+                            if (sessiongen.get() != gen) break
+                            val snapshot = synchronized(gamefiles.savelock) {
+                                if (!file.exists() || file.length() > maxcloudsize) null
+                                else file.readBytes() to file.lastModified()
+                            } ?: continue
+                            attempted += 1
+                            val data = snapshot.first
+                            val mtime = snapshot.second
+                            val stamp = mtime / 1000L
+                            val sha = MessageDigest.getInstance("SHA-1").digest(data)
+                            val beginreq = CCloud_ClientBeginFileUpload_Request.newBuilder()
+                                .setAppid(targetappid)
+                                .setFilename(cloudname)
+                                .setFileSize(data.size)
+                                .setRawFileSize(data.size)
+                                .setFileSha(ByteString.copyFrom(sha))
+                                .setTimeStamp(stamp)
+                                .setPlatformsToSync(-1)
+                                .setUploadBatchId(batchid)
+                                .build()
+                            val beginrpc = safecatch {
+                                withTimeout(10000) { cloud.clientBeginFileUpload(beginreq).await() }
+                            }.getOrNull()
+                            if (beginrpc == null || beginrpc.result != EResult.OK) continue
+                            var allblocks = true
+                            try {
+                                for (blk in beginrpc.body.blockRequestsList) {
+                                    if (sessiongen.get() != gen) {
+                                        allblocks = false
+                                        break
                                     }
-                                } finally {
-                                    cancelhandle.dispose()
+                                    val url = validatecloudurl(blk.useHttps, blk.urlHost, blk.urlPath)
+                                    val off = blk.blockOffset
+                                    val blen = blk.blockLength
+                                    if (url == null || off < 0L || blen <= 0 || off > data.size.toLong() - blen.toLong()) {
+                                        allblocks = false
+                                        break
+                                    }
+                                    val body = data.toRequestBody(octet, off.toInt(), blen)
+                                    val reqb = Request.Builder().url(url).put(body)
+                                    for (hdr in blk.requestHeadersList) {
+                                        reqb.addHeader(hdr.name, hdr.value)
+                                    }
+                                    val call = http.newCall(reqb.build())
+                                    val cancelhandle = currentCoroutineContext().job.invokeOnCompletion {
+                                        runCatching { call.cancel() }
+                                    }
+                                    try {
+                                        call.execute().use { resp ->
+                                            if (!resp.isSuccessful) allblocks = false
+                                        }
+                                    } finally {
+                                        cancelhandle.dispose()
+                                    }
+                                    if (!allblocks) break
                                 }
-                                if (!allblocks) break
+                            } catch (e: TimeoutCancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                allblocks = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (t: Throwable) {
+                                Log.w("greedcloud", "upload block failed: ${t.javaClass.simpleName}")
+                                allblocks = false
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t: Throwable) {
-                            Log.w("greedcloud", "upload block failed: ${t.javaClass.simpleName}")
-                            allblocks = false
-                        }
-                        val commitreq = CCloud_ClientCommitFileUpload_Request.newBuilder()
-                            .setAppid(targetappid)
-                            .setFilename(cloudname)
-                            .setFileSha(ByteString.copyFrom(sha))
-                            .setTransferSucceeded(allblocks)
-                            .build()
-                        val commitrpc = runCatching {
-                            withTimeout(10000) { cloud.clientCommitFileUpload(commitreq).await() }
-                        }.getOrNull()
-                        if (allblocks && commitrpc?.result == EResult.OK && sessiongen.get() == gen) {
-                            cloudshas[cloudname] = hexsha(sha)
-                            cloudmtimes[cloudname] = mtime
-                            okcount += 1
+                            val commitreq = CCloud_ClientCommitFileUpload_Request.newBuilder()
+                                .setAppid(targetappid)
+                                .setFilename(cloudname)
+                                .setFileSha(ByteString.copyFrom(sha))
+                                .setTransferSucceeded(allblocks)
+                                .build()
+                            val commitrpc = safecatch {
+                                withTimeout(10000) { cloud.clientCommitFileUpload(commitreq).await() }
+                            }.getOrNull()
+                            if (allblocks && commitrpc?.result == EResult.OK && sessiongen.get() == gen) {
+                                cloudshas[cloudname] = hexsha(sha)
+                                cloudmeta[cloudname] = data.size.toLong() to mtime
+                                okcount += 1
+                            }
                         }
                     }
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    Log.w("greedcloud", "upload batch timeout")
+                    failed = true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     Log.w("greedcloud", "upload batch failed: ${t.javaClass.simpleName}")
-                    needretry = true
-                    retryref = savedir
+                    failed = true
                 } finally {
                     if (batchid != 0L) {
                         withContext(NonCancellable) {
@@ -820,7 +916,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                 val done = CCloud_CompleteAppUploadBatch_Notification.newBuilder()
                                     .setAppid(targetappid)
                                     .setBatchId(batchid)
-                                    .setBatchEresult(if (okcount == candidates.size) 1 else 2)
+                                    .setBatchEresult(if (!failed && okcount == attempted) 1 else 2)
                                     .build()
                                 cloud.completeAppUploadBatch(done)
                             }
@@ -828,25 +924,23 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     }
                 }
                 if (sessiongen.get() == gen) {
-                    if (okcount == candidates.size) {
+                    if (!failed && okcount == attempted) {
                         if (cloudpendingdir == null) {
                             storage.setpendingcloud(false)
                         }
                         mutablestate.update { it.copy(cloudfiles = maxOf(it.cloudfiles ?: 0, cloudshas.size)) }
                         if (!playingflag) refreshdata()
-                    } else {
-                        needretry = true
-                        retryref = savedir
+                    } else if (!cloudretried && cloudpendingdir == null) {
+                        cloudretried = true
+                        cloudpendingdir = savedir
+                        clouddebouncejob?.cancel()
+                        clouddebouncejob = sessionscope.launch {
+                            delay(15000L)
+                            triggercloudupload(gen)
+                        }
+                        break
                     }
                 }
-            }
-        }
-        if (needretry && !cloudretried && retryref != null && sessiongen.get() == gen) {
-            cloudretried = true
-            cloudpendingdir = retryref
-            clouddebouncejob = sessionscope.launch {
-                delay(15000L)
-                runcloudupload(gen)
             }
         }
     }
@@ -866,80 +960,81 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         return candidate
     }
 
-    @Synchronized
     private fun ensureclient(): SteamClient {
         ensurecrypto()
-        val existing = client
-        if (existing != null) return existing
+        synchronized(clientlock) {
+            val existing = client
+            if (existing != null) return existing
 
-        val config = SteamConfiguration.create { builder ->
-            builder.withProtocolTypes(EnumSet.of(ProtocolTypes.WEB_SOCKET, ProtocolTypes.TCP))
-        }
-        val steam = SteamClient(config)
-        val mgr = CallbackManager(steam)
-
-        mgr.subscribe(ConnectedCallback::class.java) {
-            connectedwait?.complete(true)
-        }
-
-        mgr.subscribe(DisconnectedCallback::class.java) { cb ->
-            connectedwait?.complete(false)
-            logonwait?.cancel()
-            val wasonline = mutablestate.value.signedin
-            mutablestate.update { it.copy(connection = connstate.offline) }
-            if (wasonline && !userlogout && !cb.isUserInitiated && elsewherecount < 2) {
-                schedulereconnect()
+            val config = SteamConfiguration.create { builder ->
+                builder.withProtocolTypes(EnumSet.of(ProtocolTypes.WEB_SOCKET, ProtocolTypes.TCP))
             }
-        }
+            val steam = SteamClient(config)
+            val mgr = CallbackManager(steam)
 
-        mgr.subscribe(LoggedOnCallback::class.java) { cb ->
-            logonwait?.complete(cb)
-        }
-
-        mgr.subscribe(LoggedOffCallback::class.java) { cb ->
-            val wasonline = mutablestate.value.signedin
-            mutablestate.update { it.copy(connection = connstate.offline) }
-            if (wasonline && !userlogout) {
-                if (cb.result == EResult.LoggedInElsewhere) {
-                    elsewherecount += 1
-                    if (elsewherecount >= 2) return@subscribe
-                    reconnectdelay = 8000L
-                }
-                schedulereconnect()
+            mgr.subscribe(ConnectedCallback::class.java) {
+                connectedwait?.complete(true)
             }
-        }
 
-        mgr.subscribe(AccountInfoCallback::class.java) { cb ->
-            val persona = cb.personaName.orEmpty().trim()
-            if (persona.isNotEmpty()) {
-                mutablestate.update { it.copy(personaname = persona) }
-                persistcache()
-            }
-        }
-
-        mgr.subscribe(LicenseListCallback::class.java) { cb ->
-            licenses = cb.licenseList
-            if (mutablestate.value.signedin && mutablestate.value.connection == connstate.connected && mutablestate.value.owned != true) {
-                val gen = sessiongen.get()
-                sessionscope.launch { checkpicsownership(gen) }
-            }
-        }
-
-        client = steam
-        manager = mgr
-        loopjob = scope.launch {
-            while (isActive) {
-                try {
-                    mgr.runWaitCallbackAsync()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Log.w("greedsteam", "callback loop error: ${t.javaClass.simpleName}")
-                    delay(250)
+            mgr.subscribe(DisconnectedCallback::class.java) { cb ->
+                connectedwait?.complete(false)
+                logonwait?.cancel()
+                val wasonline = mutablestate.value.signedin
+                mutablestate.update { it.copy(connection = connstate.offline) }
+                if (wasonline && !userlogout && !cb.isUserInitiated && elsewherecount < 2) {
+                    schedulereconnect()
                 }
             }
+
+            mgr.subscribe(LoggedOnCallback::class.java) { cb ->
+                logonwait?.complete(cb)
+            }
+
+            mgr.subscribe(LoggedOffCallback::class.java) { cb ->
+                val wasonline = mutablestate.value.signedin
+                mutablestate.update { it.copy(connection = connstate.offline) }
+                if (wasonline && !userlogout) {
+                    if (cb.result == EResult.LoggedInElsewhere) {
+                        elsewherecount += 1
+                        if (elsewherecount >= 2) return@subscribe
+                        reconnectdelay = 8000L
+                    }
+                    schedulereconnect()
+                }
+            }
+
+            mgr.subscribe(AccountInfoCallback::class.java) { cb ->
+                val persona = cb.personaName.orEmpty().trim()
+                if (persona.isNotEmpty()) {
+                    mutablestate.update { it.copy(personaname = persona) }
+                    persistcache()
+                }
+            }
+
+            mgr.subscribe(LicenseListCallback::class.java) { cb ->
+                licenses = cb.licenseList
+                if (mutablestate.value.signedin && mutablestate.value.connection == connstate.connected && mutablestate.value.owned != true) {
+                    val gen = sessiongen.get()
+                    sessionscope.launch { checkpicsownership(gen) }
+                }
+            }
+
+            client = steam
+            manager = mgr
+            loopjob = scope.launch {
+                while (isActive) {
+                    try {
+                        mgr.runWaitCallbackAsync()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w("greedsteam", "callback loop error: ${t.javaClass.simpleName}")
+                        delay(250)
+                    }
+                }
+            }
+            return steam
         }
-        return steam
     }
 
     private suspend fun connectcmunlocked(): SteamClient {
@@ -964,9 +1059,12 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             mutablestate.update { it.copy(errorkind = autherrorkind.emptyfields, errorraw = null) }
             return
         }
+        restorejob?.cancel()
+        pendingcode?.cancel(true)
+        pendingcode = null
         stopqr()
         authjob?.cancel()
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val myjob = currentCoroutineContext().job
             userlogout = false
             elsewherecount = 0
@@ -1024,6 +1122,13 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     val ready = connectcmunlocked()
                     logonwithrefresh(ready, acct, poll.refreshToken)
                 }
+            } catch (e: TimeoutCancellationException) {
+                if (authjob == myjob) {
+                    activesession = null
+                    mutablestate.update {
+                        it.copy(authbusy = false, guard = null, errorkind = autherrorkind.network, errorraw = null)
+                    }
+                }
             } catch (e: CancellationException) {
                 if (authjob == myjob) {
                     activesession = null
@@ -1045,6 +1150,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             }
         }
         authjob = job
+        job.start()
     }
 
     fun submitguardcode(code: String) {
@@ -1089,14 +1195,17 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
 
     fun startqr() {
         if (mutablestate.value.signedin) return
+        restorejob?.cancel()
+        pendingcode?.cancel(true)
+        pendingcode = null
         authjob?.cancel()
         qrjob?.cancel()
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val myjob = currentCoroutineContext().job
             userlogout = false
             elsewherecount = 0
             mutablestate.update {
-                it.copy(qrloading = true, qrurl = null, errorkind = null, errorraw = null)
+                it.copy(qrloading = true, qrurl = null, authbusy = false, errorkind = null, errorraw = null)
             }
             try {
                 val steam = connectmutex.withLock { connectcmunlocked() }
@@ -1127,9 +1236,15 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 } finally {
                     session.challengeUrlChanged = null
                 }
+            } catch (e: TimeoutCancellationException) {
+                if (qrjob == myjob) {
+                    mutablestate.update {
+                        it.copy(qrloading = false, qrurl = null, authbusy = false, errorkind = autherrorkind.network, errorraw = null)
+                    }
+                }
             } catch (e: CancellationException) {
                 if (qrjob == myjob) {
-                    mutablestate.update { it.copy(qrloading = false) }
+                    mutablestate.update { it.copy(qrloading = false, authbusy = false) }
                 }
             } catch (e: Throwable) {
                 if (qrjob == myjob) {
@@ -1147,12 +1262,16 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             }
         }
         qrjob = job
+        job.start()
     }
 
     fun stopqr() {
         qrjob?.cancel()
         qrjob = null
-        mutablestate.update { it.copy(qrloading = false, qrurl = null) }
+        mutablestate.update {
+            if (it.signedin) it.copy(qrloading = false, qrurl = null)
+            else it.copy(qrloading = false, qrurl = null, authbusy = false)
+        }
     }
 
     private fun schedulereconnect() {
@@ -1163,24 +1282,23 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             reconnectdelay = (reconnectdelay * 2L).coerceAtMost(300_000L)
             val jitter = ThreadLocalRandom.current().nextLong(-basewait / 5L, basewait / 5L + 1L)
             delay((basewait + jitter).coerceAtLeast(1000L))
-            if (!isnetworkavailable()) {
-                reconnectdelay = (reconnectdelay * 2L).coerceAtMost(300_000L)
-                return@launch
-            }
+            if (!isnetworkavailable()) return@launch
             if (mutablestate.value.signedin && mutablestate.value.connection == connstate.offline && !userlogout) {
-                reconnect()
+                reconnect(manual = false)
             }
         }
     }
 
-    fun reconnect() {
-        val saved = storage.loadsession() ?: return
+    fun reconnect(manual: Boolean = true) {
+        if (!manual && userlogout) return
         if (authjob?.isActive == true || qrjob?.isActive == true) return
+        if (manual) userlogout = false
         reconnectjob?.cancel()
         reconnectjob = null
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val myjob = currentCoroutineContext().job
-            userlogout = false
+            val saved = storage.loadsession()
+            if (saved == null || (!manual && userlogout)) return@launch
             mutablestate.update { it.copy(connection = connstate.connecting, errorkind = null, errorraw = null) }
             try {
                 connectmutex.withLock {
@@ -1190,12 +1308,31 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     val steam = connectcmunlocked()
                     logonwithrefresh(steam, saved.accountname, saved.refreshtoken)
                 }
+            } catch (e: TimeoutCancellationException) {
+                if (authjob == myjob) {
+                    mutablestate.update {
+                        it.copy(
+                            connection = connstate.offline,
+                            authbusy = false,
+                            errorkind = autherrorkind.network,
+                            errorraw = null
+                        )
+                    }
+                    if (mutablestate.value.signedin && !userlogout) {
+                        schedulereconnect()
+                    }
+                }
             } catch (e: CancellationException) {
                 if (authjob == myjob) {
                     mutablestate.update { it.copy(connection = connstate.offline) }
                 }
             } catch (e: Throwable) {
                 if (authjob == myjob) {
+                    val cur = mutablestate.value
+                    if (!cur.signedin && cur.errorkind == autherrorkind.expired) {
+                        mutablestate.update { it.copy(connection = connstate.offline, authbusy = false) }
+                        return@launch
+                    }
                     val mapped = maperror(e)
                     mutablestate.update {
                         it.copy(
@@ -1212,6 +1349,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             }
         }
         authjob = job
+        job.start()
     }
 
     private suspend fun logonwithrefresh(steam: SteamClient, account: String, refreshtoken: String) {
@@ -1284,7 +1422,8 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         val gen = sessiongen.get()
 
         syncjob?.cancel()
-        syncjob = sessionscope.launch {
+        val job = sessionscope.launch(start = CoroutineStart.LAZY) {
+            val myjob = currentCoroutineContext().job
             mutablestate.update { it.copy(syncing = true) }
             try {
                 val unified = steam.getHandler(SteamUnifiedMessages::class.java)
@@ -1304,6 +1443,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                         if (player == null) return@async null to playtimemins
                         var own: Boolean? = null
                         var mins = playtimemins
+                        var picsattempted = false
                         safecatch {
                             val req = CPlayer_GetOwnedGames_Request.newBuilder()
                                 .setSteamid(cur.steamid)
@@ -1317,10 +1457,11 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                 own = true
                                 mins = match.playtimeForever
                             } else if (resp.result == EResult.OK) {
+                                picsattempted = true
                                 own = checkpicsownership(gen)
                             }
                         }
-                        if (own == null) own = checkpicsownership(gen)
+                        if (own == null && !picsattempted) own = checkpicsownership(gen)
                         own to mins
                     }
 
@@ -1334,11 +1475,13 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                 .setLanguage(langname)
                                 .addAppids(targetappid)
                                 .build()
-                            val proggame = withTimeout(10000) { player.getAchievementsProgress(progreq).await() }
-                                .body.achievementProgressList.firstOrNull { it.appid == targetappid }
-                            if (proggame != null) {
-                                d = proggame.unlocked
-                                t = proggame.total
+                            val progresp = withTimeout(10000) { player.getAchievementsProgress(progreq).await() }
+                            if (progresp.result == EResult.OK) {
+                                val proggame = progresp.body.achievementProgressList.firstOrNull { it.appid == targetappid }
+                                if (proggame != null) {
+                                    d = proggame.unlocked
+                                    t = proggame.total
+                                }
                             }
                         }
                         d to t
@@ -1352,8 +1495,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                     .setAppid(targetappid)
                                     .setLanguage(langname)
                                     .build()
-                                val fetched = withTimeout(10000) { player.getGameAchievements(schemareq).await() }
-                                    .body.achievementsList
+                                val sresp = withTimeout(10000) { player.getGameAchievements(schemareq).await() }
+                                if (sresp.result != EResult.OK) return@safecatch null
+                                val fetched = sresp.body.achievementsList
                                 if (fetched.isNotEmpty()) achschemacache[langname] = fetched
                                 fetched
                             }
@@ -1363,8 +1507,9 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                                 .setMaxAchievements(200)
                                 .addAppids(targetappid)
                                 .build()
-                            val unlockednames = withTimeout(10000) { player.getTopAchievementsForGames(topreq).await() }
-                                .body.gamesList.firstOrNull { it.appid == targetappid }
+                            val topresp = withTimeout(10000) { player.getTopAchievementsForGames(topreq).await() }
+                            if (topresp.result != EResult.OK) return@safecatch null
+                            val unlockednames = topresp.body.gamesList.firstOrNull { it.appid == targetappid }
                                 ?.achievementsList
                                 ?.map { it.name }
                                 ?.toSet()
@@ -1418,7 +1563,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 if (sessiongen.get() != gen) return@launch
                 mutablestate.update {
                     it.copy(
-                        owned = ownedresult ?: it.owned,
+                        owned = if (it.owned == true) true else (ownedresult ?: it.owned),
                         playtimemins = playtimemins,
                         achdone = achdone,
                         achtotal = achtotal,
@@ -1428,11 +1573,13 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                 }
                 persistcache()
             } finally {
-                if (sessiongen.get() == gen) {
+                if (sessiongen.get() == gen && syncjob == myjob) {
                     mutablestate.update { it.copy(syncing = false) }
                 }
             }
         }
+        syncjob = job
+        job.start()
     }
 
     private suspend fun checklatestmanifest(gen: Int) {
@@ -1562,6 +1709,8 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         playingflag = false
         elsewherecount = 0
         sessiongen.incrementAndGet()
+        restorejob?.cancel()
+        restorejob = null
         val oldsession = sessionscope
         sessionscope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         oldsession.cancel()
@@ -1575,29 +1724,43 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         qrjob?.cancel()
         syncjob?.cancel()
         clouddebouncejob?.cancel()
+        clouduploadjob?.cancel()
         cloudpendingdir = null
         cloudretried = false
         cloudshas.clear()
-        cloudmtimes.clear()
+        cloudmeta.clear()
+        sentachbits.clear()
         pendingcode?.cancel(true)
         pendingcode = null
         activesession = null
         licenses = emptyList()
-        val curclient = client
-        val curloop = loopjob
-        loopjob = null
-        client = null
-        manager = null
-        cloudhttp = null
+        connectedwait?.cancel()
+        connectedwait = null
+        logonwait?.cancel()
+        logonwait = null
+        val curclient: SteamClient?
+        val curloop: Job?
+        synchronized(clientlock) {
+            curclient = client
+            curloop = loopjob
+            loopjob = null
+            client = null
+            manager = null
+            cloudhttp = null
+        }
         curloop?.cancel()
+        val prev = mutablestate.value
+        mutablestate.value = steamstate(
+            installeddepot = prev.installeddepot,
+            updateavailable = prev.updateavailable
+        )
         scope.launch {
+            storage.clearsession(sync = true)
             runCatching {
                 curclient?.getHandler(SteamUser::class.java)?.logOff()
                 curclient?.disconnect()
             }
         }
-        storage.clearsession()
-        mutablestate.value = steamstate()
     }
 
     private fun persistcache() {

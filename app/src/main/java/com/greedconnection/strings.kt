@@ -177,7 +177,7 @@ fun errortext(kind: autherrorkind?, raw: String?, text: uitext): String? {
         autherrorkind.cancelled -> null
         autherrorkind.generic -> {
             val clean = raw?.filter { it.code in 32..126 }?.trim()?.take(64).orEmpty()
-            if (clean.isNotEmpty()) "${text.errgeneric}: $clean" else text.errgeneric
+            if (clean.any { it.isLetterOrDigit() }) "${text.errgeneric}: $clean" else text.errgeneric
         }
     }
 }
@@ -236,7 +236,7 @@ fun textfor(lang: applang): uitext {
             memsavertitle = "Memory saver",
             memsaversub = "Use lightweight bitmaps and limit APNG workers",
             gesturestitle = "Touch gestures",
-            gesturessub = "Hold = right click · 2-finger hold = skip · swipe up = backlog",
+            gesturessub = "Hold = right click · 2-finger hold = skip · 2-finger swipe up = backlog",
             themelabel = "Appearance",
             themesystem = "System",
             themelight = "Light",
@@ -343,7 +343,7 @@ fun textfor(lang: applang): uitext {
             memsavertitle = "メモリ節約モード",
             memsaversub = "APNG を軽量デコードして RAM 消費を削減",
             gesturestitle = "タッチジェスチャー",
-            gesturessub = "長押し=右クリック · 2本指長押し=スキップ · 上スワイプ=履歴",
+            gesturessub = "長押し=右クリック · 2本指長押し=スキップ · 2本指上スワイプ=履歴",
             themelabel = "外観",
             themesystem = "自動",
             themelight = "ライト",
@@ -361,7 +361,7 @@ fun textfor(lang: applang): uitext {
             btnupdate = "アップデート",
             readycaption = "インストール済み · 起動可能",
             checkinglib = "ライブラリを確認中...",
-            notownedmsg = "このアカウントのライブラリにゲームが見つかりません",
+            notownedmsg = "このアカウントのライブラリに Devil Connection が見つかりません",
             btnrefreshlib = "ライブラリを更新",
             connconnected = "オンライン",
             connconnecting = "接続中...",
@@ -557,7 +557,7 @@ fun textfor(lang: applang): uitext {
             memsavertitle = "메모리 절약 모드",
             memsaversub = "APNG를 경량 디코딩하여 RAM 사용량 절감",
             gesturestitle = "터치 제스처",
-            gesturessub = "길게 누르기=우클릭 · 두 손가락 길게=스킵 · 위로 스와이프=로그",
+            gesturessub = "길게 누르기=우클릭 · 두 손가락 길게=스킵 · 두 손가락 위로 스와이프=로그",
             themelabel = "테마",
             themesystem = "시스템",
             themelight = "라이트",
@@ -575,7 +575,7 @@ fun textfor(lang: applang): uitext {
             btnupdate = "업데이트",
             readycaption = "설치됨 · 실행 준비 완료",
             checkinglib = "Steam 라이브러리 확인 중...",
-            notownedmsg = "이 Steam 라이브러리에서 게임을 찾을 수 없습니다",
+            notownedmsg = "이 Steam 라이브러리에서 Devil Connection을 찾을 수 없습니다",
             btnrefreshlib = "라이브러리 새로고침",
             connconnected = "온라인",
             connconnecting = "연결 중...",

@@ -54,11 +54,15 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge(statusBarStyle = initstyle, navigationBarStyle = initstyle)
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { window.setHideOverlayWindows(!app.steam.state.value.signedin) }
+        }
         setContent {
             appmain(
                 activity = this,
                 storage = app.storage,
                 bridge = app.steam,
+                initdark = initdark,
                 onsystembars = { dark ->
                     val style = if (dark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -88,6 +92,7 @@ private fun appmain(
     activity: ComponentActivity,
     storage: appstorage,
     bridge: steambridge,
+    initdark: Boolean,
     onsystembars: (Boolean) -> Unit,
     onhideoverlays: (Boolean) -> Unit
 ) {
@@ -107,6 +112,7 @@ private fun appmain(
     }
     var pendingdownload by rememberSaveable { mutableStateOf(false) }
     var notifasked by remember { mutableStateOf(storage.loadnotifasked()) }
+    var notifdenials by remember { mutableStateOf(storage.loadnotifdenials()) }
     var launching by remember { mutableStateOf(false) }
     var snackmessage by remember { mutableStateOf<String?>(null) }
     val lifecycleowner = LocalLifecycleOwner.current
@@ -115,11 +121,18 @@ private fun appmain(
         val obs = LifecycleEventObserver { source, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 launching = false
-                notifsgranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                val nowgranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(
                         context,
                         Manifest.permission.POST_NOTIFICATIONS
                     ) == PackageManager.PERMISSION_GRANTED
+                if (nowgranted && !notifsgranted) {
+                    notifdenials = 0
+                    storage.savenotifdenials(0)
+                    storage.savenotifs(true)
+                    settings = settings.copy(notifsenabled = true)
+                }
+                notifsgranted = nowgranted
             }
         }
         lifecycleowner.lifecycle.addObserver(obs)
@@ -128,9 +141,13 @@ private fun appmain(
 
     val darktheme = resolvedark(settings.theme)
     val text = remember(settings.lang) { textfor(settings.lang) }
+    var applieddark by remember { mutableStateOf(initdark) }
 
     LaunchedEffect(darktheme) {
-        onsystembars(darktheme)
+        if (darktheme != applieddark) {
+            applieddark = darktheme
+            onsystembars(darktheme)
+        }
     }
 
     LaunchedEffect(steam.signedin) {
@@ -142,12 +159,20 @@ private fun appmain(
     ) { granted ->
         notifasked = true
         storage.savenotifasked(true)
+        if (granted) {
+            notifdenials = 0
+            storage.savenotifdenials(0)
+        } else {
+            notifdenials += 1
+            storage.savenotifdenials(notifdenials)
+        }
         notifsgranted = granted
         storage.savenotifs(granted)
         settings = settings.copy(notifsenabled = granted)
         if (pendingdownload) {
             pendingdownload = false
-            if (steam.signedin && steam.owned == true) {
+            val cur = bridge.state.value
+            if (cur.signedin && cur.owned == true) {
                 downloadhub.start(context)
             }
         }
@@ -215,7 +240,7 @@ private fun appmain(
                     ontogglenotifs = { want ->
                         if (want && !notifsgranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             val perm = Manifest.permission.POST_NOTIFICATIONS
-                            if (notifasked && !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)) {
+                            if (notifdenials >= 2 && !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)) {
                                 runCatching {
                                     val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -239,7 +264,7 @@ private fun appmain(
                     },
                     oninstall = {
                         if (!steam.signedin || steam.owned != true) return@launcherscreen
-                        if (!notifsgranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (!notifsgranted && !notifasked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             pendingdownload = true
                             notiflauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
@@ -253,8 +278,18 @@ private fun appmain(
                         launching = true
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) { gamefiles.isinstalled(context) }
+                            val cur = bridge.state.value
+                            if (!cur.signedin || cur.owned != true) {
+                                launching = false
+                                return@launch
+                            }
                             if (ok) {
-                                context.startActivity(Intent(context, GameActivity::class.java))
+                                runCatching {
+                                    context.startActivity(Intent(context, GameActivity::class.java))
+                                }.onFailure {
+                                    launching = false
+                                    snackmessage = text.snackverifyfail
+                                }
                             } else {
                                 launching = false
                                 withContext(Dispatchers.IO) { downloadhub.refreshinstalled(context) }
@@ -266,7 +301,7 @@ private fun appmain(
                     onconsumeverify = { downloadhub.consumeverifyresult() },
                     onuninstall = { cb -> downloadhub.uninstall(context, cb) },
                     onrefreshsteam = { bridge.refreshdata() },
-                    onreconnect = { bridge.reconnect() },
+                    onreconnect = { bridge.reconnect(manual = true) },
                     onsignout = {
                         downloadhub.cancel(context)
                         bridge.signout()

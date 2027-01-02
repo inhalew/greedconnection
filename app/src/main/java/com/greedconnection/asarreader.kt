@@ -94,7 +94,8 @@ class asarreader(file: File) : Closeable {
     fun normalize(raw: String): String {
         val noquery = raw.substringBefore('?').substringBefore('#')
         val decoded = if (noquery.indexOf('%') >= 0) {
-            runCatching { URLDecoder.decode(noquery.replace("+", "%2B"), "UTF-8") }.getOrDefault(noquery)
+            val safe = noquery.replace("+", "%2B").replace(badpctregex, "%25")
+            runCatching { URLDecoder.decode(safe, "UTF-8") }.getOrDefault(noquery)
         } else {
             noquery
         }
@@ -144,6 +145,9 @@ class asarreader(file: File) : Closeable {
     fun readtext(path: String): String? = readtextnormalized(normalize(path))
 
     fun openstream(entry: asarentry, start: Long, length: Long): InputStream {
+        if (start < 0L || length < 0L || start > entry.size || length > entry.size - start) {
+            throw IllegalArgumentException("Invalid stream range")
+        }
         return channelstream(channel, baseoffset + entry.offset + start, length)
     }
 
@@ -154,6 +158,8 @@ class asarreader(file: File) : Closeable {
     }
 
     companion object {
+        private val badpctregex = Regex("%(?![0-9A-Fa-f]{2})")
+
         fun mimetype(path: String): String {
             return when (path.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
                 "html", "htm" -> "text/html"

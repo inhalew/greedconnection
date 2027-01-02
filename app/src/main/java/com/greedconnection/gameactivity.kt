@@ -29,16 +29,19 @@ import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,16 +56,23 @@ class GameActivity : ComponentActivity() {
     private var rootcontainer: FrameLayout? = null
     private var activedialog: AlertDialog? = null
     private var pendingjsresult: JsResult? = null
+    private var pendingjsisalert = false
     private var playingactive = false
     private var usecutout = true
     private var audiostopped = false
     private var activesteamid = 0L
 
     private fun clearactivedialog() {
-        activedialog?.dismiss()
+        val dlg = activedialog
         activedialog = null
-        pendingjsresult?.cancel()
+        dlg?.dismiss()
+        val res = pendingjsresult
+        val isalert = pendingjsisalert
         pendingjsresult = null
+        pendingjsisalert = false
+        if (res != null) {
+            if (isalert) res.confirm() else res.cancel()
+        }
     }
 
     private fun clearcustomview() {
@@ -107,6 +117,13 @@ class GameActivity : ComponentActivity() {
         }
         root.addView(spinner)
         rootcontainer = root
+        if (!usecutout) {
+            ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+                val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                view.setPadding(cut.left, cut.top, cut.right, cut.bottom)
+                insets
+            }
+        }
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -121,17 +138,34 @@ class GameActivity : ComponentActivity() {
 
         scope.launch {
             val savedir = gamefiles.savedir(applicationContext, activesteamid)
-            val reader = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val cloudjob = async {
-                        withTimeoutOrNull(6000L) { app.steam.syncclouddown(savedir) }
+            var opened: asarreader? = null
+            val reader = try {
+                withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        val cloudjob = async {
+                            withTimeoutOrNull(6000L) { app.steam.syncclouddown(savedir) }
+                        }
+                        val readerjob = async {
+                            val r = runCatching { asarreader(gamefiles.asarfile(applicationContext)) }.getOrNull()
+                            if (r != null) {
+                                if (!isActive) {
+                                    r.close()
+                                    null
+                                } else {
+                                    opened = r
+                                    r
+                                }
+                            } else {
+                                null
+                            }
+                        }
+                        cloudjob.await()
+                        readerjob.await()
                     }
-                    val readerjob = async {
-                        runCatching { asarreader(gamefiles.asarfile(applicationContext)) }.getOrNull()
-                    }
-                    cloudjob.await()
-                    readerjob.await()
                 }
+            } catch (e: CancellationException) {
+                opened?.close()
+                throw e
             }
             if (isFinishing || isDestroyed) {
                 reader?.close()
@@ -278,23 +312,37 @@ class GameActivity : ComponentActivity() {
 
                 override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
                     if (isFinishing || isDestroyed) {
-                        result.cancel()
+                        result.confirm()
                         return true
                     }
                     clearactivedialog()
                     pendingjsresult = result
-                    activedialog = AlertDialog.Builder(this@GameActivity)
-                        .setMessage(message.take(1000))
-                        .setPositiveButton("OK") { dialog, which ->
-                            pendingjsresult = null
-                            dialog.dismiss()
-                            result.confirm()
-                        }
-                        .setOnCancelListener {
-                            pendingjsresult = null
-                            result.confirm()
-                        }
-                        .show()
+                    pendingjsisalert = true
+                    val dlg = runCatching {
+                        AlertDialog.Builder(this@GameActivity)
+                            .setMessage(message.take(1000))
+                            .setPositiveButton("OK") { dialog, which ->
+                                pendingjsresult = null
+                                pendingjsisalert = false
+                                activedialog = null
+                                dialog.dismiss()
+                                result.confirm()
+                            }
+                            .setOnCancelListener {
+                                pendingjsresult = null
+                                pendingjsisalert = false
+                                activedialog = null
+                                result.confirm()
+                            }
+                            .show()
+                    }.getOrNull()
+                    if (dlg == null) {
+                        pendingjsresult = null
+                        pendingjsisalert = false
+                        result.confirm()
+                    } else {
+                        activedialog = dlg
+                    }
                     return true
                 }
 
@@ -305,23 +353,35 @@ class GameActivity : ComponentActivity() {
                     }
                     clearactivedialog()
                     pendingjsresult = result
-                    activedialog = AlertDialog.Builder(this@GameActivity)
-                        .setMessage(message.take(1000))
-                        .setPositiveButton("OK") { dialog, which ->
-                            pendingjsresult = null
-                            dialog.dismiss()
-                            result.confirm()
-                        }
-                        .setNegativeButton("Cancel") { dialog, which ->
-                            pendingjsresult = null
-                            dialog.dismiss()
-                            result.cancel()
-                        }
-                        .setOnCancelListener {
-                            pendingjsresult = null
-                            result.cancel()
-                        }
-                        .show()
+                    pendingjsisalert = false
+                    val dlg = runCatching {
+                        AlertDialog.Builder(this@GameActivity)
+                            .setMessage(message.take(1000))
+                            .setPositiveButton("OK") { dialog, which ->
+                                pendingjsresult = null
+                                activedialog = null
+                                dialog.dismiss()
+                                result.confirm()
+                            }
+                            .setNegativeButton("Cancel") { dialog, which ->
+                                pendingjsresult = null
+                                activedialog = null
+                                dialog.dismiss()
+                                result.cancel()
+                            }
+                            .setOnCancelListener {
+                                pendingjsresult = null
+                                activedialog = null
+                                result.cancel()
+                            }
+                            .show()
+                    }.getOrNull()
+                    if (dlg == null) {
+                        pendingjsresult = null
+                        result.cancel()
+                    } else {
+                        activedialog = dlg
+                    }
                     return true
                 }
 
@@ -357,20 +417,28 @@ class GameActivity : ComponentActivity() {
     }
 
     private fun showexitdialog() {
+        if (isFinishing || isDestroyed) return
         val lang = (application as App).storage.loadsettings().lang
         val text = textfor(lang)
         clearactivedialog()
-        activedialog = AlertDialog.Builder(this)
-            .setTitle("Devil Connection")
-            .setMessage(text.exitconfirm)
-            .setPositiveButton(text.btnexit) { dialog, which ->
-                dialog.dismiss()
-                finish()
-            }
-            .setNegativeButton(text.btncancel) { dialog, which ->
-                dialog.dismiss()
-            }
-            .show()
+        activedialog = runCatching {
+            AlertDialog.Builder(this)
+                .setTitle("Devil Connection")
+                .setMessage(text.exitconfirm)
+                .setPositiveButton(text.btnexit) { dialog, which ->
+                    activedialog = null
+                    dialog.dismiss()
+                    finish()
+                }
+                .setNegativeButton(text.btncancel) { dialog, which ->
+                    activedialog = null
+                    dialog.dismiss()
+                }
+                .setOnCancelListener {
+                    activedialog = null
+                }
+                .show()
+        }.getOrNull()
     }
 
     private fun applyimmersive() {
@@ -396,25 +464,17 @@ class GameActivity : ComponentActivity() {
 
     private fun stopaudio(teardown: Boolean) {
         val wv = webview ?: return
-        if (!audiostopped) {
-            audiostopped = true
-            wv.evaluateJavascript("window.greedstopaudio&&window.greedstopaudio()") {
-                if (teardown && !isDestroyed) {
-                    runCatching {
-                        wv.onPause()
-                        wv.pauseTimers()
-                        wv.stopLoading()
-                        wv.loadUrl("about:blank")
-                    }
-                }
+        if (!teardown) {
+            if (!audiostopped) {
+                audiostopped = true
+                wv.evaluateJavascript("window.greedstopaudio&&window.greedstopaudio()", null)
             }
+            return
         }
-        if (teardown) {
-            wv.onPause()
-            wv.pauseTimers()
-            wv.stopLoading()
-            wv.loadUrl("about:blank")
-        }
+        audiostopped = true
+        wv.onPause()
+        wv.pauseTimers()
+        wv.stopLoading()
     }
 
     override fun finish() {
@@ -475,6 +535,7 @@ class GameActivity : ComponentActivity() {
         stopaudio(teardown = true)
         webview?.let { wv ->
             rootcontainer?.removeView(wv)
+            wv.clearCache(true)
             wv.clearHistory()
             wv.removeJavascriptInterface("greednative")
             wv.removeAllViews()

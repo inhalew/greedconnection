@@ -5,11 +5,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -65,6 +66,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +76,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -129,14 +132,19 @@ fun launcherscreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(text) {
+    val latesttext by rememberUpdatedState(text)
+
+    LaunchedEffect(Unit) {
         downloadhub.state
             .map { it.verifyresult }
             .distinctUntilChanged()
             .collect { res ->
                 if (res != null) {
                     onconsumeverify()
-                    snackbar.showSnackbar(if (res) text.snackverifyok else text.snackverifyfail)
+                    val t = latesttext
+                    scope.launch {
+                        snackbar.showSnackbar(if (res) t.snackverifyok else t.snackverifyfail)
+                    }
                 }
             }
     }
@@ -144,7 +152,7 @@ fun launcherscreen(
     LaunchedEffect(snackmessage) {
         val msg = snackmessage ?: return@LaunchedEffect
         onconsumesnack()
-        snackbar.showSnackbar(msg)
+        scope.launch { snackbar.showSnackbar(msg) }
     }
 
     val displayname = steam.personaname.ifBlank { steam.accountname }
@@ -227,15 +235,17 @@ fun launcherscreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Image(
-                            painter = painterResource(id = R.drawable.devi),
-                            contentDescription = "Devil Connection",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 240.dp)
-                                .aspectRatio(16f / 9f)
-                        )
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val h = minOf(maxWidth / (16f / 9f), 240.dp)
+                            Image(
+                                painter = painterResource(id = R.drawable.devi),
+                                contentDescription = "Devil Connection",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(h)
+                            )
+                        }
 
                         Column(
                             modifier = Modifier
@@ -318,56 +328,48 @@ fun launcherscreen(
     }
 
     if (showsettings) {
-        val sheetstate = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val dl by downloadhub.state.collectAsStateWithLifecycle()
-        ModalBottomSheet(
-            onDismissRequest = { showsettings = false },
-            sheetState = sheetstate,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            settingssheet(
-                settings = settings,
-                text = text,
-                accountname = displayname,
-                steamid = steam.steamid,
-                installed = dl.phase == dlphase.installed,
-                verifying = dl.verifying,
-                notifsgranted = notifsgranted,
-                onchangetheme = onchangetheme,
-                onchangeaspect = onchangeaspect,
-                onchangeres = onchangeres,
-                onchangeorient = onchangeorient,
-                onchangescale = onchangescale,
-                ontogglecutout = ontogglecutout,
-                ontoggleawake = ontoggleawake,
-                ontogglememsaver = ontogglememsaver,
-                ontogglegestures = ontogglegestures,
-                ontogglenotifs = ontogglenotifs,
-                ontogglewifionly = ontogglewifionly,
-                ontogglecloudsaves = ontogglecloudsaves,
-                onverify = {
-                    showsettings = false
-                    onverify()
-                },
-                onuninstall = {
-                    showsettings = false
-                    showuninstallconfirm = true
-                },
-                onrefresh = {
-                    showsettings = false
-                    if (steam.connection == connstate.offline) {
-                        onreconnect()
-                    } else {
-                        onrefreshsteam()
-                        scope.launch { snackbar.showSnackbar(text.snackrefreshed) }
-                    }
-                },
-                onsignout = {
-                    showsettings = false
-                    onsignout()
+        settingssheethost(
+            settings = settings,
+            text = text,
+            accountname = displayname,
+            steamid = steam.steamid,
+            notifsgranted = notifsgranted,
+            offline = steam.connection == connstate.offline,
+            ondismiss = { showsettings = false },
+            onchangetheme = onchangetheme,
+            onchangeaspect = onchangeaspect,
+            onchangeres = onchangeres,
+            onchangeorient = onchangeorient,
+            onchangescale = onchangescale,
+            ontogglecutout = ontogglecutout,
+            ontoggleawake = ontoggleawake,
+            ontogglememsaver = ontogglememsaver,
+            ontogglegestures = ontogglegestures,
+            ontogglenotifs = ontogglenotifs,
+            ontogglewifionly = ontogglewifionly,
+            ontogglecloudsaves = ontogglecloudsaves,
+            onverify = {
+                showsettings = false
+                onverify()
+            },
+            onuninstall = {
+                showsettings = false
+                showuninstallconfirm = true
+            },
+            onrefresh = {
+                showsettings = false
+                if (steam.connection == connstate.offline) {
+                    onreconnect()
+                } else {
+                    onrefreshsteam()
+                    scope.launch { snackbar.showSnackbar(text.snackrefreshed) }
                 }
-            )
-        }
+            },
+            onsignout = {
+                showsettings = false
+                onsignout()
+            }
+        )
     }
 
     if (showuninstallconfirm) {
@@ -381,7 +383,9 @@ fun launcherscreen(
                     onClick = {
                         showuninstallconfirm = false
                         onuninstall { ok ->
-                            if (ok) scope.launch { snackbar.showSnackbar(text.snackremoved) }
+                            scope.launch {
+                                snackbar.showSnackbar(if (ok) text.snackremoved else text.snackverifyfail)
+                            }
                         }
                     }
                 ) {
@@ -769,7 +773,9 @@ private fun inforow(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 180.dp)
         )
         if (chevron) {
             Spacer(modifier = Modifier.width(4.dp))
@@ -1081,6 +1087,7 @@ private fun settingssheet(
             sheetaction(
                 icon = Icons.Outlined.DeleteOutline,
                 label = text.removefiles,
+                enabled = !verifying,
                 onclick = onuninstall
             )
         }
@@ -1106,6 +1113,72 @@ private fun settingssheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun settingssheethost(
+    settings: usersettings,
+    text: uitext,
+    accountname: String,
+    steamid: Long,
+    notifsgranted: Boolean,
+    offline: Boolean,
+    ondismiss: () -> Unit,
+    onchangetheme: (themepref) -> Unit,
+    onchangeaspect: (aspectmode) -> Unit,
+    onchangeres: (resmode) -> Unit,
+    onchangeorient: (orientmode) -> Unit,
+    onchangescale: (Int) -> Unit,
+    ontogglecutout: (Boolean) -> Unit,
+    ontoggleawake: (Boolean) -> Unit,
+    ontogglememsaver: (Boolean) -> Unit,
+    ontogglegestures: (Boolean) -> Unit,
+    ontogglenotifs: (Boolean) -> Unit,
+    ontogglewifionly: (Boolean) -> Unit,
+    ontogglecloudsaves: (Boolean) -> Unit,
+    onverify: () -> Unit,
+    onuninstall: () -> Unit,
+    onrefresh: () -> Unit,
+    onsignout: () -> Unit
+) {
+    val sheetstate = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dlflags by remember {
+        downloadhub.state
+            .map { (it.phase == dlphase.installed) to it.verifying }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = (downloadhub.state.value.phase == dlphase.installed) to downloadhub.state.value.verifying)
+    ModalBottomSheet(
+        onDismissRequest = ondismiss,
+        sheetState = sheetstate,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        settingssheet(
+            settings = settings,
+            text = text,
+            accountname = accountname,
+            steamid = steamid,
+            installed = dlflags.first,
+            verifying = dlflags.second,
+            notifsgranted = notifsgranted,
+            onchangetheme = onchangetheme,
+            onchangeaspect = onchangeaspect,
+            onchangeres = onchangeres,
+            onchangeorient = onchangeorient,
+            onchangescale = onchangescale,
+            ontogglecutout = ontogglecutout,
+            ontoggleawake = ontoggleawake,
+            ontogglememsaver = ontogglememsaver,
+            ontogglegestures = ontogglegestures,
+            ontogglenotifs = ontogglenotifs,
+            ontogglewifionly = ontogglewifionly,
+            ontogglecloudsaves = ontogglecloudsaves,
+            onverify = onverify,
+            onuninstall = onuninstall,
+            onrefresh = onrefresh,
+            onsignout = onsignout
+        )
+    }
+}
+
 @Composable
 private fun settingtoggle(
     title: String,
@@ -1117,7 +1190,7 @@ private fun settingtoggle(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onchecked(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onchecked)
             .padding(horizontal = 20.dp, vertical = 10.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -1134,7 +1207,7 @@ private fun settingtoggle(
         Spacer(modifier = Modifier.width(12.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onchecked
+            onCheckedChange = null
         )
     }
 }

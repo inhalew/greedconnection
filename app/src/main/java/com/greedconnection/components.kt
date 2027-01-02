@@ -1,6 +1,7 @@
 package com.greedconnection
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -28,15 +29,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Language
@@ -101,7 +106,9 @@ fun cleanfield(
         onValueChange = onvaluechange,
         enabled = enabled,
         singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         visualTransformation = visualtransformation,
         keyboardOptions = keyboardoptions,
@@ -198,7 +205,7 @@ fun segmentedtabs(
 @Composable
 fun qrview(url: String, modifier: Modifier = Modifier) {
     val state by produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, key1 = url) {
-        value = false to null
+        if (value.second == null) value = false to null
         val bmp = withContext(Dispatchers.Default) {
             runCatching {
                 val matrix = QRCodeWriter().encode(
@@ -301,6 +308,7 @@ fun langmenuoverlay(
     onselect: (applang) -> Unit,
     ondismiss: () -> Unit
 ) {
+    BackHandler(enabled = visible, onBack = ondismiss)
     Box(modifier = Modifier.fillMaxSize()) {
         if (visible) {
             Box(
@@ -315,90 +323,102 @@ fun langmenuoverlay(
         }
 
         Box(
-            contentAlignment = Alignment.TopEnd,
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .navigationBarsPadding()
-                .padding(top = topoffset.dp, end = 16.dp)
+                .imePadding()
         ) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = fadeIn(tween(150)) +
-                    scaleIn(
-                        initialScale = 0.84f,
-                        transformOrigin = TransformOrigin(1f, 0f),
-                        animationSpec = spring(
-                            dampingRatio = 0.78f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    ) +
-                    slideInVertically(
-                        initialOffsetY = { -16 },
-                        animationSpec = spring(
-                            dampingRatio = 0.82f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    ),
-                exit = fadeOut(tween(120)) +
-                    scaleOut(
-                        targetScale = 0.88f,
-                        transformOrigin = TransformOrigin(1f, 0f),
-                        animationSpec = tween(120)
-                    ) +
-                    slideOutVertically(
-                        targetOffsetY = { -12 },
-                        animationSpec = tween(120)
-                    )
+            Box(
+                contentAlignment = Alignment.TopEnd,
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxSize()
+                    .padding(top = topoffset.dp, end = 16.dp, bottom = 12.dp)
             ) {
-                val menucolor = if (darktheme) {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLowest
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = menucolor,
-                    border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
-                    tonalElevation = 4.dp,
-                    shadowElevation = 3.dp,
-                    modifier = Modifier.width(160.dp)
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = fadeIn(tween(150)) +
+                        scaleIn(
+                            initialScale = 0.84f,
+                            transformOrigin = TransformOrigin(1f, 0f),
+                            animationSpec = spring(
+                                dampingRatio = 0.78f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) +
+                        slideInVertically(
+                            initialOffsetY = { -16 },
+                            animationSpec = spring(
+                                dampingRatio = 0.82f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ),
+                    exit = fadeOut(tween(120)) +
+                        scaleOut(
+                            targetScale = 0.88f,
+                            transformOrigin = TransformOrigin(1f, 0f),
+                            animationSpec = tween(120)
+                        ) +
+                        slideOutVertically(
+                            targetOffsetY = { -12 },
+                            animationSpec = tween(120)
+                        )
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(6.dp)
+                    val menucolor = if (darktheme) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLowest
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = menucolor,
+                        border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.widthIn(min = 160.dp, max = 240.dp)
                     ) {
-                        applang.entries.forEach { item ->
-                            val selected = item == current
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.secondaryContainer
-                                        else Color.Transparent
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(6.dp)
+                        ) {
+                            applang.entries.forEach { item ->
+                                val selected = item == current
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            onselect(item)
+                                            ondismiss()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    .clickable {
-                                        onselect(item)
-                                        ondismiss()
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
-                            ) {
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
                                 }
                             }
                         }

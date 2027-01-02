@@ -1,15 +1,16 @@
 package com.greedconnection
 
+import android.app.Activity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 
 @Composable
 fun loginscreen(
@@ -79,20 +82,25 @@ fun loginscreen(
     onusecode: () -> Unit,
     oncancelguard: () -> Unit
 ) {
+    val activity = LocalContext.current as? Activity
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showpassword by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (mode == 1) onstartqr()
+        if (mode == 1 && steam.qrurl == null && !steam.qrloading && !steam.authbusy) {
+            onstartqr()
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             password = ""
             showpassword = false
-            onstopqr()
+            if (activity?.isChangingConfigurations != true) {
+                onstopqr()
+            }
         }
     }
 
@@ -141,15 +149,17 @@ fun loginscreen(
                     border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.devi),
-                        contentDescription = "Devil Connection",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .aspectRatio(16f / 7.2f)
-                    )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val h = minOf(maxWidth / (16f / 7.2f), 220.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.devi),
+                            contentDescription = "Devil Connection",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(h)
+                        )
+                    }
                 }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -215,7 +225,11 @@ fun loginscreen(
                     },
                     label = text.fieldlogin,
                     enabled = !steam.authbusy,
-                    keyboardoptions = KeyboardOptions(imeAction = ImeAction.Next)
+                    keyboardoptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next
+                    )
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -223,8 +237,10 @@ fun loginscreen(
                 val dosignin = {
                     val user = username
                     val pass = password
-                    password = ""
-                    showpassword = false
+                    if (user.isNotBlank() && pass.isNotEmpty()) {
+                        password = ""
+                        showpassword = false
+                    }
                     onsignin(user, pass)
                 }
 
@@ -246,7 +262,10 @@ fun loginscreen(
                         onDone = { if (!steam.authbusy) dosignin() }
                     ),
                     trailing = {
-                        IconButton(onClick = { showpassword = !showpassword }) {
+                        IconButton(
+                            onClick = { showpassword = !showpassword },
+                            enabled = !steam.authbusy
+                        ) {
                             Icon(
                                 imageVector = if (showpassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                 contentDescription = text.fieldpassword
@@ -436,7 +455,10 @@ private fun guarddialog(
                 shape = RoundedCornerShape(cardradius),
                 title = { Text(text.guardtitle) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
                         Text(
                             text = desc,
                             style = MaterialTheme.typography.bodyMedium,
@@ -445,7 +467,7 @@ private fun guarddialog(
                         cleanfield(
                             value = code,
                             onvaluechange = { input ->
-                                if (input.length <= 8) code = input.uppercase()
+                                if (input.length <= 8) code = input.uppercase(Locale.ROOT)
                             },
                             label = text.guardcodehint,
                             iserror = iswrong,
@@ -455,7 +477,7 @@ private fun guarddialog(
                                 imeAction = ImeAction.Done
                             ),
                             keyboardactions = KeyboardActions(
-                                onDone = { if (code.isNotBlank()) onsubmit(code) }
+                                onDone = { if (code.trim().length >= 5) onsubmit(code) }
                             )
                         )
                         if (iswrong) {

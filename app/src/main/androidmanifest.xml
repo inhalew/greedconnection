@@ -11,6 +11,7 @@
     <application
         android:name=".App"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/dataextractionrules"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/iclauncher"
         android:label="@string/appname"
@@ -29,12 +30,12 @@
 
         <activity
             android:name=".GameActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="false"
             android:hardwareAccelerated="true"
             android:launchMode="singleTop"
             android:screenOrientation="sensorLandscape"
-            android:theme="@style/apptheme" />
+            android:theme="@style/gametheme" />
 
         <service
             android:name=".depotservice"

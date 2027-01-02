@@ -7,7 +7,7 @@
 Unofficial native Android launcher and runtime layer for **Devil Connection** (`でびるコネクショん`).
 Requires a Steam account that legally owns the game on [Steam](https://store.steampowered.com/app/3054820/). No game assets are distributed in this repository!1!!
 
-Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](t.me/barpyfartz) (telegram)
+Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](https://t.me/barpyfartz) (telegram)
 
 ## Screenshots
 
@@ -28,7 +28,7 @@ Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](t.me/barpyfartz) (t
 - **Zero-unpack runtime** streaming `app.asar` directly over a local loopback server (`Adreno`, `Mali`, `Xclipse`, `PowerVR`)
 - **Full Steam integration**: live playtime tracking, achievement unlocking, Steam Cloud save sync compatible with PC saves, offline sync queue etc.
 - **Display and performance controls**: aspect ratio (`4:3 Fit`, `Fill`, `Stretch`), render resolution (`1280×960`, `960×720`, `640×480`), orientation, viewport scale, cutout toggle, memory saver
-- **Interface languages**: English, Japanese, Korean (auto-detected from system locale)
+- **Interface languages**: English, Japanese, Simplified Chinese, Korean (auto-detected from system locale)
 
 ## Touch controls
 
