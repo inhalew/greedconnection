@@ -534,7 +534,7 @@ el.one("touchend.greedtap",function(ev){
 el.off("touchmove.greedtap touchcancel.greedtap");
 if(!el.data("event.tap.moved")){
 var now=Date.now();
-if(now-lasttap<60)return;
+if(now-lasttap<25)return;
 lasttap=now;
 ev.preventDefault();
 ev.stopPropagation();
@@ -1080,6 +1080,22 @@ return res;
 kl.setLayerHtml.greedhooked=true;
 }
 }
+var km=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.key_mouse;
+if(km&&!km.greedtapfix){
+var tb=document.querySelector(".tyrano_base");
+if(tb&&window.${'$'}&&window.${'$'}._data){
+var evs=window.${'$'}._data(tb,"events");
+if(evs&&evs.touchend){
+for(var ei=evs.touchend.length-1;ei>=0;ei--){
+var h=evs.touchend[ei]&&evs.touchend[ei].handler;
+if(h&&String(h).indexOf("350")!==-1){
+window.${'$'}(tb).off("touchend",h);
+km.greedtapfix=true;
+}
+}
+}
+}
+}
 }
 var hookticks=0;
 var hooktid=0;
@@ -1089,6 +1105,7 @@ hookticks++;
 hookengine();
 var mt=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag;
 var kl=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.layer;
+var km=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.key_mouse;
 var baseok=window.tyrano&&window.tyrano.base&&window.tyrano.base.greedhooked;
 var playok=window.playAPNG&&window.playAPNG.greedhooked;
 var loadok=!cfg.mem||!window.loadAPNG||window.loadAPNG.greedhooked;
@@ -1096,7 +1113,7 @@ var blendok=mt&&mt.layermode&&mt.layermode.greedhooked&&mt.free_layermode&&mt.fr
 var apngtagok=mt&&mt.play_apng&&mt.play_apng.greedhooked&&mt.free_apng&&mt.free_apng.greedhooked&&mt.position&&mt.position.greedhooked&&(!mt.chara_hide_all||mt.chara_hide_all.greedhooked);
 var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked);
 var layerok=kl&&kl.setLayerHtml&&kl.setLayerHtml.greedhooked&&kl.greedgethook;
-var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&window.${'$'}.fn&&window.${'$'}.fn.remove&&window.${'$'}.fn.remove.greedhooked;
+var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&window.${'$'}.fn&&window.${'$'}.fn.remove&&window.${'$'}.fn.remove.greedhooked&&km&&km.greedtapfix;
 if(!(baseok&&playok&&loadok&&blendok&&apngtagok&&apngok&&layerok&&tapok)&&hookticks<280){
 hooktid=setTimeout(schedulehook,hookticks<50?100:500);
 }
