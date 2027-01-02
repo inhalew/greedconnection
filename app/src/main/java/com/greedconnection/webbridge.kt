@@ -1,6 +1,5 @@
 package com.greedconnection
 
-import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -132,7 +131,7 @@ class webbridge(
             }
         }
         if (wrote && f.name.endsWith(".sav", ignoreCase = true)) {
-            steam.synccloudup(savedir, immediate = false)
+            steam.markclouddirty()
         }
     }
 
@@ -158,7 +157,7 @@ class webbridge(
             f.deleteRecursively()
         }
         if (deleted && hassav) {
-            steam.synccloudup(savedir, immediate = false)
+            steam.markclouddirty()
         }
     }
 
@@ -261,19 +260,6 @@ class webbridge(
         onhaptic()
     }
 
-    private fun apngcachebudget(): Long {
-        val am = context.getSystemService(ActivityManager::class.java)
-        val info = ActivityManager.MemoryInfo()
-        val total = if (am != null) {
-            am.getMemoryInfo(info)
-            info.totalMem
-        } else {
-            0L
-        }
-        if (total <= 0L) return 1024L * 1024L * 1024L
-        return (total * 18L / 100L).coerceIn(512L * 1024L * 1024L, 2048L * 1024L * 1024L)
-    }
-
     fun injectshim(html: String, settings: usersettings, servertoken: String): String {
         val cfgjson = JSONObject()
             .put("aspect", settings.aspect.key)
@@ -282,7 +268,6 @@ class webbridge(
             .put("mem", settings.memorysaver)
             .put("gestures", settings.touchgestures)
             .put("tok", servertoken)
-            .put("budget", apngcachebudget())
             .toString()
             .replace("</", "<\\/")
         val shim = """
@@ -509,30 +494,16 @@ img.src=u;
 }
 function decodeframes(frames){
 var out=new Array(frames.length);
-var pos=0;
 var failed=false;
-function worker(){
-if(failed||pos>=frames.length)return Promise.resolve();
-var cur=pos++;
-return decodeframe(frames[cur].blob).then(function(img){
+return Promise.all(frames.map(function(fr,idx){
+return decodeframe(fr.blob).then(function(img){
 if(failed){
 closebitmap(img);
 return;
 }
-out[cur]=img;
-return worker();
-},function(err){
-failed=true;
-throw err;
+out[idx]=img;
 });
-}
-var runners=[];
-for(var i=0;i<Math.min(2,frames.length);i++)runners.push(worker());
-return Promise.all(runners).then(function(){
-if(failed){
-closeimages(out);
-throw new Error("apng decode failed");
-}
+})).then(function(){
 return out;
 },function(err){
 failed=true;
@@ -661,48 +632,8 @@ dropcanvas(this);
 }
 var apngactiveworkers=0;
 var apngwaiters=[];
-var apngbudget=cfg.budget||(1024*1024*1024);
-function apngbytes(imgs){
-if(!Array.isArray(imgs))return 0;
-var tot=0;
-for(var i=0;i<imgs.length;i++){
-var im=imgs[i];
-if(!im)continue;
-var w=im.width||im.naturalWidth||0;
-var h=im.height||im.naturalHeight||0;
-tot+=w*h*4;
-}
-return tot;
-}
-function evictapngs(ap,keepname){
-if(!cfg.mem||!ap||!ap.apngs)return;
-var total=0;
-var keys=Object.keys(ap.apngs);
-for(var i=0;i<keys.length;i++){
-var e=ap.apngs[keys[i]];
-if(e&&e.images)total+=(e.greedbytes||0);
-}
-if(total<=apngbudget)return;
-var played=ap.played||{};
-var list=[];
-for(var j=0;j<keys.length;j++){
-var k=keys[j];
-var item=ap.apngs[k];
-if(!item||!item.images||!item.greedpath||k===keepname||played[k])continue;
-list.push({k:k,ts:item.greedused||0,b:item.greedbytes||0});
-}
-list.sort(function(a,b){return a.ts-b.ts;});
-for(var m=0;m<list.length&&total>apngbudget;m++){
-var ent=ap.apngs[list[m].k];
-if(!ent||!ent.images)continue;
-closeimages(ent.images);
-ent.images=null;
-total-=list[m].b;
-ent.greedbytes=0;
-}
-}
 function acquireapngslot(){
-if(apngactiveworkers<2){
+if(apngactiveworkers<3){
 apngactiveworkers++;
 return Promise.resolve();
 }
@@ -758,7 +689,7 @@ w.onmessageerror=null;
 try{w.terminate();}catch(err){}
 releaseapngslot();
 decodeframes(frames).then(function(images){
-res({images:images,delays:delays,greedbytes:apngbytes(images),greedused:Date.now()});
+res({images:images,delays:delays});
 }).catch(function(){res(null);});
 }catch(err){finish(null);}
 };
@@ -775,28 +706,6 @@ finish(null);
 }
 });
 });
-}
-function ensureapngentry(ap,name,entry){
-if(!entry)return Promise.resolve(null);
-entry.greedused=Date.now();
-if(entry.images&&entry.images.length)return Promise.resolve(entry);
-if(!entry.greedpath)return Promise.resolve(null);
-if(entry.greedreloading)return entry.greedreloading;
-entry.greedreloading=readAsArrayBuffer(entry.greedpath).then(decodeapngbuffer).then(function(parsed){
-entry.greedreloading=null;
-if(!parsed||!parsed.images||!parsed.images.length)return null;
-if(entry.images)closeimages(entry.images);
-entry.images=parsed.images;
-if(parsed.delays&&parsed.delays.length)entry.delays=parsed.delays;
-entry.greedbytes=parsed.greedbytes;
-entry.greedused=Date.now();
-evictapngs(ap,name);
-return entry;
-}).catch(function(){
-entry.greedreloading=null;
-return null;
-});
-return entry.greedreloading;
 }
 function hookengine(){
 patchtap();
@@ -834,32 +743,10 @@ applylayout(Number(kc.scWidth),Number(kc.scHeight));
 }
 if(window.playAPNG&&!window.playAPNG.greedhooked){
 window.playAPNG=function(apng,canvas,x,y,w,h,rev,onfin,ontick){
-if(!apng||!canvas){
+if(!apng||!canvas||!apng.images||!apng.images.length){
 if(onfin)onfin();
 return;
 }
-if(!apng.images||!apng.images.length){
-if(apng.greedpath){
-var gen0=canvas.greedgen||0;
-var apref=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng;
-ensureapngentry(apref,apng.greedname||"",apng).then(function(ready){
-if(!ready||!ready.images||!ready.images.length||(canvas.greedgen||0)!==gen0||canvas.getAttribute("data-greedfreed")==="1"){
-if(onfin)onfin();
-return;
-}
-window.playAPNG(ready,canvas,x,y,w,h,rev,onfin,ontick);
-if(typeof canvas.greedonready==="function"){
-var cb=canvas.greedonready;
-canvas.greedonready=null;
-cb(ready);
-}
-});
-return;
-}
-if(onfin)onfin();
-return;
-}
-apng.greedused=Date.now();
 clearapngtimers(canvas);
 if(cfg.res<0.99&&!canvas.greedscaled){
 var cw=canvas.width||1280;
@@ -936,7 +823,7 @@ window.loadAPNG=function(blob){
 return new APNG().load(blob).then(function(pair){
 var frames=pair[0];
 return decodeframes(frames).then(function(images){
-return{images:images,delays:frames.map(function(fr){return fr.delay*1000;}),greedbytes:apngbytes(images),greedused:Date.now()};
+return{images:images,delays:frames.map(function(fr){return fr.delay*1000;})};
 });
 });
 };
@@ -956,17 +843,14 @@ if(idx>=queue.length)return Promise.resolve();
 var item=queue[idx++];
 return readAsArrayBuffer(item.path).then(decodeapngbuffer).then(function(parsed){
 if(parsed){
-parsed.greedpath=item.path;
-parsed.greedname=item.name;
 var old=self.apngs[item.name];
 if(old&&old.images)closeimages(old.images);
 self.apngs[item.name]=parsed;
-evictapngs(self,item.name);
 }
 }).catch(function(){}).then(next);
 }
 var slots=[];
-for(var i=0;i<Math.min(2,queue.length);i++)slots.push(next());
+for(var i=0;i<Math.min(3,queue.length);i++)slots.push(next());
 return Promise.all(slots);
 };
 }
@@ -1116,11 +1000,12 @@ if(that.kag.dc.apng.played[nm])delete that.kag.dc.apng.played[nm];
 dropcanvas(raw);
 if(nm==="meake_")purgeapng(["meake","metozi","metozi_","meake_"]);
 }
-function scheduletimers(ap){
-if(raw.greedgen!==gen||raw.getAttribute("data-greedfreed")==="1")return;
+playAPNG(data,raw,Number(pm.x)||0,Number(pm.y)||0,Number(pm.width)||300,Number(pm.height)||300,false,finishfree,function(index){
+that.kag.dc.apng.frames[nm]=index;
+});
 var tot=0;
-if(ap&&ap.delays){
-for(var i=0;i<ap.delays.length;i++)tot+=ap.delays[i]||0;
+if(data&&data.delays){
+for(var i=0;i<data.delays.length;i++)tot+=data.delays[i]||0;
 }
 if(!raw.greedtimers)raw.greedtimers=[];
 if(autofree){
@@ -1131,18 +1016,6 @@ if(raw.greedgen!==gen)return;
 if(that.kag.dc.apng.played[nm])delete that.kag.dc.apng.played[nm];
 dropcanvas(raw);
 },tot+600));
-}
-}
-if(!data.images||!data.images.length){
-raw.greedonready=scheduletimers;
-}else{
-raw.greedonready=null;
-}
-playAPNG(data,raw,Number(pm.x)||0,Number(pm.y)||0,Number(pm.width)||300,Number(pm.height)||300,false,finishfree,function(index){
-that.kag.dc.apng.frames[nm]=index;
-});
-if(data.images&&data.images.length){
-scheduletimers(data);
 }
 this.kag.ftag.nextOrder();
 };

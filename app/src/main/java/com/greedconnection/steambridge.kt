@@ -98,6 +98,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -414,7 +415,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         Log.i("greedsteam", "playing active=$active")
     }
 
-    fun setplaying(active: Boolean) {
+    fun setplaying(active: Boolean, exitsavedir: File? = null) {
         playingflag = active
         playjob?.cancel()
         playjob = null
@@ -448,6 +449,12 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             playstopjob = sessionscope.launch {
                 safecatch {
                     if (sessiongen.get() != gen) return@launch
+                    if (exitsavedir != null && storage.loadsettings().cloudsaves) {
+                        synccloudup(exitsavedir, immediate = true)
+                        val upload = synchronized(cloudjoblock) { clouduploadjob }
+                        withTimeoutOrNull(15000) { upload?.join() }
+                    }
+                    if (sessiongen.get() != gen || playingflag) return@launch
                     val steam = client ?: return@launch
                     sendplaying(steam, false)
                     delay(1500)
@@ -566,7 +573,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             }
         }
         val sid = mutablestate.value.steamid
-        if (sessiongen.get() == gen && sid > 0L && storage.haspendingcloud()) {
+        if (sessiongen.get() == gen && sid > 0L && !playingflag && storage.haspendingcloud()) {
             synccloudup(gamefiles.savedir(appctx, sid), immediate = true)
         }
     }
@@ -751,6 +758,11 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             clouduploadjob = job
             job.start()
         }
+    }
+
+    fun markclouddirty() {
+        if (!storage.loadsettings().cloudsaves) return
+        storage.setpendingcloud(true)
     }
 
     fun synccloudup(savedir: File, immediate: Boolean = false) {

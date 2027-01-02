@@ -532,8 +532,7 @@ class GameActivity : ComponentActivity() {
         scope.cancel()
         val app = application as App
         if (playingactive) {
-            app.steam.setplaying(false)
-            app.steam.synccloudup(gamefiles.savedir(applicationContext, activesteamid), immediate = true)
+            app.steam.setplaying(false, gamefiles.savedir(applicationContext, activesteamid))
         }
         stopaudio(teardown = true)
         webview?.let { wv ->
