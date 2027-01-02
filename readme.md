@@ -57,4 +57,4 @@ APK output: `app/build/outputs/apk/release/app-release.apk`.
 
 ## Disclaimer
 
-This is an unofficial, fan-made compatibility layer and is not affiliated with or endorsed by the game's developer or Valve. Buy the original game on [Steam](https://store.steampowered.com/app/3054820/). If you still didn't because you're broke af patch source code to use pirated ver wtv
+This is an unofficial, fan-made compatibility layer and is not affiliated with or endorsed by the game's developer or Valve. Buy the original game on [Steam](https://store.steampowered.com/app/3054820/). If you still didn't because you're broke af patch source code to use pirated ver wtv. Half of stuff is made by AI (Audit's and web bridge)
