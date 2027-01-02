@@ -51,6 +51,8 @@ import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback
 import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
 import `in`.dragonbra.javasteam.types.SteamID
+import `in`.dragonbra.javasteam.util.log.LogListener
+import `in`.dragonbra.javasteam.util.log.LogManager
 import com.google.protobuf.ByteString
 import java.io.File
 import java.io.FileInputStream
@@ -187,6 +189,15 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             runCatching {
                 Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
                 Security.addProvider(BouncyCastleProvider())
+            }
+            runCatching {
+                LogManager.addListener(object : LogListener {
+                    override fun onLog(clazz: Class<*>, message: String?, throwable: Throwable?) {}
+                    override fun onError(clazz: Class<*>, message: String?, throwable: Throwable?) {
+                        val err = throwable?.let { " (${it.javaClass.simpleName}: ${it.message})" }.orEmpty()
+                        Log.w("greedsteam", "${clazz.simpleName}: ${message.orEmpty()}$err")
+                    }
+                })
             }
             cryptoinit = true
         }
@@ -395,6 +406,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
         } else {
             apps.notifyGamesPlayed(emptyList(), EOSType.AndroidUnknown)
         }
+        Log.i("greedsteam", "playing active=$active")
     }
 
     fun setplaying(active: Boolean) {
@@ -959,10 +971,12 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             val mgr = CallbackManager(steam)
 
             mgr.subscribe(ConnectedCallback::class.java) {
+                Log.i("greedsteam", "cm connected")
                 connectedwait?.complete(true)
             }
 
             mgr.subscribe(DisconnectedCallback::class.java) { cb ->
+                Log.w("greedsteam", "cm disconnected user=${cb.isUserInitiated}")
                 connectedwait?.complete(false)
                 logonwait?.cancel()
                 val wasonline = mutablestate.value.signedin
@@ -973,10 +987,12 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
             }
 
             mgr.subscribe(LoggedOnCallback::class.java) { cb ->
+                Log.i("greedsteam", "logon result=${cb.result}")
                 logonwait?.complete(cb)
             }
 
             mgr.subscribe(LoggedOffCallback::class.java) { cb ->
+                Log.w("greedsteam", "logged off result=${cb.result}")
                 val wasonline = mutablestate.value.signedin
                 mutablestate.update { it.copy(connection = connstate.offline) }
                 if (wasonline && !userlogout) {
@@ -1108,6 +1124,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     logonwithrefresh(ready, acct, poll.refreshToken)
                 }
             } catch (e: TimeoutCancellationException) {
+                Log.w("greedsteam", "signin timeout")
                 if (authjob == myjob) {
                     activesession = null
                     mutablestate.update {
@@ -1120,6 +1137,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     mutablestate.update { it.copy(authbusy = false, guard = null) }
                 }
             } catch (e: Throwable) {
+                Log.w("greedsteam", "signin failed: ${e.javaClass.simpleName}: ${e.message}")
                 if (authjob == myjob) {
                     activesession = null
                     val mapped = maperror(e)
@@ -1294,6 +1312,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     logonwithrefresh(steam, saved.accountname, saved.refreshtoken)
                 }
             } catch (e: TimeoutCancellationException) {
+                Log.w("greedsteam", "reconnect timeout")
                 if (authjob == myjob) {
                     mutablestate.update {
                         it.copy(
@@ -1312,6 +1331,7 @@ class steambridge(private val storage: appstorage, private val appctx: android.c
                     mutablestate.update { it.copy(connection = connstate.offline) }
                 }
             } catch (e: Throwable) {
+                Log.w("greedsteam", "reconnect failed: ${e.javaClass.simpleName}: ${e.message}")
                 if (authjob == myjob) {
                     val cur = mutablestate.value
                     if (!cur.signedin && cur.errorkind == autherrorkind.expired) {

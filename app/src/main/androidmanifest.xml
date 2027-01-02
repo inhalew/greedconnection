@@ -15,9 +15,9 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/iclauncher"
         android:label="@string/appname"
-        android:networkSecurityConfig="@xml/networksecurity"
         android:supportsRtl="true"
-        android:theme="@style/apptheme">
+        android:theme="@style/apptheme"
+        android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
