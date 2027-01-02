@@ -42,7 +42,7 @@ Contact: brandslovetelemetry@gmail.com (mail), [@barpyfartz](t.me/barpyfartz) (t
 
 - Android 8.0 (API 26) or newer
 - ~7 GB free storage for `app.asar`
-- Anything that can held webview (whole stuff eats only 1,3GB of ram)
+- Anything that can held webview (whole stuff eats only 1,3GB of ram and if its high usage for u js change resolution)
 - Steam account owning [Devil Connection](https://store.steampowered.com/app/3054820/)
 - Disabled battery optimization of the app if you have Samsung / Xiaomi device
 
