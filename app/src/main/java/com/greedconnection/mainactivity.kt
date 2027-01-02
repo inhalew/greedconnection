@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onhideoverlays = { hide ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        window.setHideOverlayWindows(hide)
+                        runCatching { window.setHideOverlayWindows(hide) }
                     }
                 }
             )
