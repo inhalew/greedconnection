@@ -71,8 +71,11 @@ class appstorage(context: Context) {
     private val keyalias = "greedsteamkey"
     private val keylock = Any()
     private val achlock = Any()
+    @Volatile private var cachedsettings: usersettings? = null
+    @Volatile private var cachedkey: SecretKey? = null
 
     fun loadsettings(): usersettings {
+        cachedsettings?.let { return it }
         val rawlang = prefs.getString("lang", null)
         val lang = applang.entries.firstOrNull { it.name == rawlang } ?: detectlang()
         val rawtheme = prefs.getString("theme", null)
@@ -84,7 +87,7 @@ class appstorage(context: Context) {
         val raworient = prefs.getString("orientation", null)
         val orientation = orientmode.entries.firstOrNull { it.key == raworient } ?: orientmode.auto
         val scale = prefs.getInt("scalepercent", 100).coerceIn(75, 115)
-        return usersettings(
+        val loaded = usersettings(
             lang = lang,
             theme = theme,
             notifsenabled = prefs.getBoolean("notifsenabled", true),
@@ -99,58 +102,80 @@ class appstorage(context: Context) {
             memorysaver = prefs.getBoolean("memorysaver", true),
             touchgestures = prefs.getBoolean("touchgestures", true)
         )
+        cachedsettings = loaded
+        return loaded
     }
 
     fun savelang(lang: applang) {
         prefs.edit().putString("lang", lang.name).apply()
+        cachedsettings = cachedsettings?.copy(lang = lang)
     }
 
     fun savetheme(theme: themepref) {
         prefs.edit().putString("theme", theme.key).apply()
+        cachedsettings = cachedsettings?.copy(theme = theme)
     }
 
     fun savenotifs(enabled: Boolean) {
         prefs.edit().putBoolean("notifsenabled", enabled).apply()
+        cachedsettings = cachedsettings?.copy(notifsenabled = enabled)
     }
 
     fun savewifionly(enabled: Boolean) {
         prefs.edit().putBoolean("wifionly", enabled).apply()
+        cachedsettings = cachedsettings?.copy(wifionly = enabled)
     }
 
     fun savecloudsaves(enabled: Boolean) {
         prefs.edit().putBoolean("cloudsaves", enabled).apply()
+        cachedsettings = cachedsettings?.copy(cloudsaves = enabled)
     }
 
     fun saveaspect(mode: aspectmode) {
         prefs.edit().putString("aspect", mode.key).apply()
+        cachedsettings = cachedsettings?.copy(aspect = mode)
     }
 
     fun saveresolution(mode: resmode) {
         prefs.edit().putString("resolution", mode.key).apply()
+        cachedsettings = cachedsettings?.copy(resolution = mode)
     }
 
     fun saveorientation(mode: orientmode) {
         prefs.edit().putString("orientation", mode.key).apply()
+        cachedsettings = cachedsettings?.copy(orientation = mode)
     }
 
     fun savescale(percent: Int) {
-        prefs.edit().putInt("scalepercent", percent.coerceIn(75, 115)).apply()
+        val clamped = percent.coerceIn(75, 115)
+        prefs.edit().putInt("scalepercent", clamped).apply()
+        cachedsettings = cachedsettings?.copy(scalepercent = clamped)
     }
 
     fun savecutout(enabled: Boolean) {
         prefs.edit().putBoolean("usecutout", enabled).apply()
+        cachedsettings = cachedsettings?.copy(usecutout = enabled)
     }
 
     fun savekeepawake(enabled: Boolean) {
         prefs.edit().putBoolean("keepawake", enabled).apply()
+        cachedsettings = cachedsettings?.copy(keepawake = enabled)
     }
 
     fun savememorysaver(enabled: Boolean) {
         prefs.edit().putBoolean("memorysaver", enabled).apply()
+        cachedsettings = cachedsettings?.copy(memorysaver = enabled)
     }
 
     fun savetouchgestures(enabled: Boolean) {
         prefs.edit().putBoolean("touchgestures", enabled).apply()
+        cachedsettings = cachedsettings?.copy(touchgestures = enabled)
+    }
+
+    fun loadnotifasked(): Boolean = prefs.getBoolean("notifasked", false)
+
+    fun savenotifasked(asked: Boolean) {
+        prefs.edit().putBoolean("notifasked", asked).apply()
     }
 
     fun loadinstalledmanifest(): Long {
@@ -212,10 +237,9 @@ class appstorage(context: Context) {
         prefs.edit().putBoolean("pendingcloud", pending).apply()
     }
 
-    fun loadsession(): savedsession? {
+    fun loadsessionpreview(): savedsession? {
         val account = prefs.getString("accountname", null).orEmpty()
-        val refresh = decrypt(secret.getString("refreshtoken", null), "refreshtoken")
-        if (account.isEmpty() || refresh.isEmpty()) return null
+        if (account.isEmpty()) return null
         val ownedint = prefs.getInt("owned", -1)
         val mins = prefs.getInt("playtimemins", -1)
         val files = prefs.getInt("cloudfiles", -1)
@@ -223,8 +247,8 @@ class appstorage(context: Context) {
             accountname = account,
             personaname = prefs.getString("personaname", account).orEmpty().ifEmpty { account },
             steamid = prefs.getLong("steamid", 0L),
-            refreshtoken = refresh,
-            guarddata = decrypt(secret.getString("guarddata", null), "guarddata"),
+            refreshtoken = "",
+            guarddata = "",
             owned = when (ownedint) {
                 1 -> true
                 0 -> false
@@ -234,6 +258,16 @@ class appstorage(context: Context) {
             achdone = prefs.getInt("achdone", 0),
             achtotal = prefs.getInt("achtotal", 0),
             cloudfiles = if (files >= 0) files else null
+        )
+    }
+
+    fun loadsession(): savedsession? {
+        val preview = loadsessionpreview() ?: return null
+        val refresh = decrypt(secret.getString("refreshtoken", null), "refreshtoken")
+        if (refresh.isEmpty()) return null
+        return preview.copy(
+            refreshtoken = refresh,
+            guarddata = decrypt(secret.getString("guarddata", null), "guarddata")
         )
     }
 
@@ -289,20 +323,25 @@ class appstorage(context: Context) {
             .remove("cloudfiles")
             .remove("pendingach")
             .remove("pendingcloud")
-            .commit()
+            .apply()
         secret.edit()
             .remove("refreshtoken")
             .remove("accesstoken")
             .remove("guarddata")
-            .commit()
+            .apply()
     }
 
     private fun secretkey(): SecretKey {
+        cachedkey?.let { return it }
         synchronized(keylock) {
+            cachedkey?.let { return it }
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (ks.containsAlias(keyalias)) {
                 val existing = ks.getKey(keyalias, null) as? SecretKey
-                if (existing != null) return existing
+                if (existing != null) {
+                    cachedkey = existing
+                    return existing
+                }
             }
             val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             val spec = KeyGenParameterSpec.Builder(
@@ -314,7 +353,9 @@ class appstorage(context: Context) {
                 .setKeySize(256)
                 .build()
             gen.init(spec)
-            return gen.generateKey()
+            val created = gen.generateKey()
+            cachedkey = created
+            return created
         }
     }
 

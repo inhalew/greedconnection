@@ -26,6 +26,7 @@ class webbridge(
     private val onhaptic: () -> Unit
 ) {
     @Volatile private var lastopenurl = 0L
+    private val canonicalsave = runCatching { savedir.canonicalFile }.getOrDefault(savedir)
 
     private fun resolvefile(raw: String?): File? {
         if (raw.isNullOrEmpty() || raw.indexOf('\u0000') >= 0) return null
@@ -40,9 +41,8 @@ class webbridge(
         val safe = segs.filter { it.isNotEmpty() && it != "." }.joinToString("/")
         if (safe.isEmpty()) return null
         return runCatching {
-            val base = savedir.canonicalFile
-            val target = File(base, safe).canonicalFile
-            if (!target.toPath().startsWith(base.toPath()) || target == base) null else target
+            val target = File(canonicalsave, safe).canonicalFile
+            if (!target.toPath().startsWith(canonicalsave.toPath()) || target == canonicalsave) null else target
         }.getOrNull()
     }
 
@@ -59,7 +59,7 @@ class webbridge(
         }
         val candidate = reader.normalize(stripped)
         if (candidate.isEmpty() || candidate.lowercase(Locale.ROOT).contains("_storage")) return null
-        return if (reader.exists(candidate)) candidate else null
+        return if (reader.existsnormalized(candidate)) candidate else null
     }
 
     @JavascriptInterface
@@ -81,6 +81,8 @@ class webbridge(
     @JavascriptInterface
     fun writeFile(path: String?, value: String?) {
         if (value == null || value.length > maxsavebytes) return
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        if (bytes.size > maxsavebytes) return
         val f = resolvefile(path) ?: return
         var wrote = false
         synchronized(gamefiles.savelock) {
@@ -90,9 +92,7 @@ class webbridge(
             val tmp = File(parent, "${f.name}.tmp")
             runCatching {
                 FileOutputStream(tmp).use { fos ->
-                    fos.write(value.toByteArray(Charsets.UTF_8))
-                    fos.flush()
-                    fos.fd.sync()
+                    fos.write(bytes)
                 }
                 if (!tmp.renameTo(f)) {
                     tmp.copyTo(f, overwrite = true)
@@ -112,7 +112,7 @@ class webbridge(
     @JavascriptInterface
     fun readFile(path: String?): String {
         val ap = asarpath(path)
-        if (ap != null) return reader.readtext(ap).orEmpty()
+        if (ap != null) return reader.readtextnormalized(ap).orEmpty()
         val f = resolvefile(path) ?: return ""
         return synchronized(gamefiles.savelock) {
             if (!f.exists() || !f.isFile || f.length() > maxsavebytes.toLong()) ""
@@ -137,9 +137,12 @@ class webbridge(
         if (dataurl.isNullOrEmpty() || dataurl.length > maxphotob64) return ""
         if (!dataurl.startsWith("data:image/png;base64,", ignoreCase = true)) return ""
         return runCatching {
-            val b64 = dataurl.substringAfter("base64,", "")
-            if (b64.isEmpty()) return ""
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val idx = dataurl.indexOf("base64,", ignoreCase = true)
+            if (idx < 0) return ""
+            val rawbytes = dataurl.toByteArray(Charsets.US_ASCII)
+            val start = idx + 7
+            if (start >= rawbytes.size) return ""
+            val bytes = Base64.decode(rawbytes, start, rawbytes.size - start, Base64.DEFAULT)
             if (bytes.size < 8 || !ispng(bytes)) return ""
             val suffix = (SecureRandom().nextInt() and 0xFFFF).toString(16).padStart(4, '0')
             val filename = "devilconnection-${System.currentTimeMillis()}-$suffix.png"
@@ -285,6 +288,9 @@ if(pause)safeasync(c.suspend());else safeasync(c.resume());
 if(window.Howler&&window.Howler.ctx&&window.Howler.ctx.state!=="closed"){
 if(pause)safeasync(window.Howler.ctx.suspend());else safeasync(window.Howler.ctx.resume());
 }
+if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.tmp&&window.TYRANO.kag.tmp.audio_context&&window.TYRANO.kag.tmp.audio_context.state!=="closed"){
+if(pause)safeasync(window.TYRANO.kag.tmp.audio_context.suspend());else safeasync(window.TYRANO.kag.tmp.audio_context.resume());
+}
 var els=document.querySelectorAll("audio,video");
 for(var j=0;j<els.length;j++){
 if(pause){
@@ -305,6 +311,11 @@ if(window.Howler.ctx&&window.Howler.ctx.state!=="closed")safeasync(window.Howler
 }
 }catch(e){}
 try{
+if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.tmp&&window.TYRANO.kag.tmp.audio_context&&window.TYRANO.kag.tmp.audio_context.state!=="closed"){
+safeasync(window.TYRANO.kag.tmp.audio_context.close());
+}
+}catch(e){}
+try{
 for(var i=0;i<audioctxs.length;i++){
 var c=audioctxs[i];
 if(c&&c.state!=="closed")safeasync(c.close());
@@ -317,6 +328,8 @@ for(var j=0;j<els.length;j++){
 els[j].pause();
 els[j].muted=true;
 els[j].removeAttribute("src");
+var srcs=els[j].querySelectorAll("source");
+for(var k=0;k<srcs.length;k++)srcs[k].removeAttribute("src");
 els[j].load();
 }
 }catch(e){}
@@ -324,10 +337,11 @@ els[j].load();
 function torel(p){
 if(p==null)return "/"+cfg.tok+"/";
 var s=String(p).replace(/\\/g,"/");
-if(s.indexOf("/asar/")===0)s=s.slice(6);
-else if(s.indexOf("/game/")===0)s=s.slice(6);
 while(s.indexOf("/")===0)s=s.slice(1);
 while(s.indexOf("./")===0)s=s.slice(2);
+var low=s.toLowerCase();
+if(low.indexOf("asar/")===0)s=s.slice(5);
+else if(low.indexOf("game/")===0)s=s.slice(5);
 var segs=s.split("/").filter(function(x){return x.length>0;}).map(function(x){return encodeURIComponent(x);});
 return "/"+cfg.tok+"/"+segs.join("/");
 }
@@ -364,6 +378,22 @@ triggerScreenshot:function(){return Promise.resolve();},
 log:function(){return Promise.resolve();}
 };
 function decodeframe(blob){
+if(typeof window.createImageBitmap==="function"){
+return window.createImageBitmap(blob).then(function(bm){
+if(cfg.res<0.99&&bm&&bm.width>16&&bm.height>16){
+var rw=Math.max(1,Math.round(bm.width*cfg.res));
+var rh=Math.max(1,Math.round(bm.height*cfg.res));
+return window.createImageBitmap(bm,{resizeWidth:rw,resizeHeight:rh,resizeQuality:"medium"}).then(function(sm){
+if(bm.close)bm.close();
+return sm;
+},function(){return bm;});
+}
+return bm;
+}).catch(function(){return decodeframeimg(blob);});
+}
+return decodeframeimg(blob);
+}
+function decodeframeimg(blob){
 return new Promise(function(res,rej){
 var u=URL.createObjectURL(blob);
 var img=new Image();
@@ -378,6 +408,21 @@ res(img);
 img.onerror=function(e){URL.revokeObjectURL(u);rej(e);};
 img.src=u;
 });
+}
+function decodeframes(frames){
+var out=new Array(frames.length);
+var pos=0;
+function worker(){
+if(pos>=frames.length)return Promise.resolve();
+var cur=pos++;
+return decodeframe(frames[cur].blob).then(function(img){
+out[cur]=img;
+return worker();
+});
+}
+var runners=[];
+for(var i=0;i<Math.min(4,frames.length);i++)runners.push(worker());
+return Promise.all(runners).then(function(){return out;});
 }
 function applylayout(w,h){
 var vw=window.innerWidth||document.documentElement.clientWidth;
@@ -463,10 +508,21 @@ fn.greedfixed=true;
 window.${'$'}.event.tap=fn;
 }
 function clearapngtimers(c){
-if(c&&c.greedtimers){
+if(!c)return;
+if(c.greedraf){
+cancelAnimationFrame(c.greedraf);
+c.greedraf=0;
+}
+if(c.greedtimers){
 for(var i=0;i<c.greedtimers.length;i++)clearTimeout(c.greedtimers[i]);
 c.greedtimers=[];
 }
+}
+function dropcanvas(c){
+if(!c)return;
+clearapngtimers(c);
+try{c.width=0;c.height=0;}catch(e){}
+${'$'}(c).stop(true,false).remove();
 }
 function purgeapng(names){
 var ap=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng;
@@ -475,10 +531,21 @@ var nm=names[i];
 if(ap&&ap.played)delete ap.played[nm];
 ${'$'}("#tyrano_base").find("canvas."+cssesc(nm)).each(function(){
 this.setAttribute("data-greedfreed","1");
-clearapngtimers(this);
-${'$'}(this).stop(true,false).remove();
+dropcanvas(this);
 });
 }
+}
+var apngworkerpool=[];
+function acquireapngworker(){
+if(apngworkerpool.length)return apngworkerpool.pop();
+return new Worker("./tyrano/libs/apng.js");
+}
+function releaseapngworker(w){
+if(!w)return;
+w.onmessage=null;
+w.onerror=null;
+if(apngworkerpool.length<2)apngworkerpool.push(w);
+else w.terminate();
 }
 function hookengine(){
 patchtap();
@@ -512,22 +579,35 @@ if(!ctx){
 if(onfin)onfin();
 return;
 }
-var timers=[];
-canvas.greedtimers=timers;
+var sched=[];
 var acc=0;
-for(var idx=0;idx<imgs.length;idx++){
-(function(i,delayms){
-var tid=setTimeout(function(){
-if(!canvas.isConnected||canvas.getAttribute("data-greedfreed")==="1")return;
-ctx.clearRect(0,0,canvas.width,canvas.height);
-ctx.drawImage(imgs[i],x*s,y*s,w*s,h*s);
-if(ontick)ontick(i);
-if(onfin&&i===imgs.length-1)onfin();
-},delayms);
-timers.push(tid);
-})(idx,acc);
-acc+=dls[idx]||0;
+for(var k=0;k<imgs.length;k++){
+sched.push(acc);
+acc+=dls[k]||0;
 }
+var startts=0;
+var drawn=-1;
+var dx=x*s,dy=y*s,dw=w*s,dh=h*s;
+function step(now){
+canvas.greedraf=0;
+if(!canvas.isConnected||canvas.getAttribute("data-greedfreed")==="1")return;
+if(!startts)startts=now;
+var elapsed=now-startts;
+var idx=drawn;
+while(idx+1<imgs.length&&elapsed>=sched[idx+1])idx++;
+if(idx>drawn){
+drawn=idx;
+ctx.clearRect(0,0,canvas.width,canvas.height);
+ctx.drawImage(imgs[idx],dx,dy,dw,dh);
+if(ontick)ontick(idx);
+}
+if(drawn>=imgs.length-1){
+if(onfin)onfin();
+return;
+}
+canvas.greedraf=requestAnimationFrame(step);
+}
+canvas.greedraf=requestAnimationFrame(step);
 };
 window.playAPNG.greedhooked=true;
 }
@@ -535,7 +615,7 @@ if(cfg.mem&&window.loadAPNG&&!window.loadAPNG.greedhooked){
 window.loadAPNG=function(blob){
 return new APNG().load(blob).then(function(pair){
 var frames=pair[0];
-return Promise.all(frames.map(function(fr){return decodeframe(fr.blob);})).then(function(images){
+return decodeframes(frames).then(function(images){
 return{images:images,delays:frames.map(function(fr){return fr.delay*1000;})};
 });
 });
@@ -551,31 +631,53 @@ var queue=self.loads.slice();
 self.loads=[];
 if(!queue.length)return Promise.resolve();
 var idx=0;
-function next(){
-if(idx>=queue.length)return Promise.resolve();
-var item=queue[idx++];
-return readAsArrayBuffer(item.path).then(function(buf){
+function decodewithworker(buf){
+if(typeof window.Worker!=="function"){
+if(typeof window.loadAPNG==="function")return window.loadAPNG(new Blob([buf]));
+return Promise.resolve(null);
+}
 return new Promise(function(res){
-var w=new Worker("./tyrano/libs/apng.js");
+var w=acquireapngworker();
+var settled=false;
+var to=setTimeout(function(){
+if(settled)return;
+settled=true;
+try{w.terminate();}catch(e){}
+res(null);
+},20000);
 w.onmessage=function(e){
-w.terminate();
+if(settled)return;
+settled=true;
+clearTimeout(to);
+releaseapngworker(w);
 try{
 var frames=e.data&&Array.isArray(e.data.frames)?e.data.frames:null;
 var delays=e.data&&Array.isArray(e.data.delays)?e.data.delays:[];
-if(!frames){res();return;}
-Promise.all(frames.map(function(fr){return decodeframe(fr.blob);})).then(function(images){
-self.apngs[item.name]={images:images,delays:delays};
-res();
-}).catch(function(){res();});
-}catch(err){res();}
+if(!frames){res(null);return;}
+decodeframes(frames).then(function(images){
+res({images:images,delays:delays});
+}).catch(function(){res(null);});
+}catch(err){res(null);}
 };
-w.onerror=function(){w.terminate();res();};
+w.onerror=function(){
+if(settled)return;
+settled=true;
+clearTimeout(to);
+try{w.terminate();}catch(e){}
+res(null);
+};
 w.postMessage(buf,[buf]);
 });
+}
+function next(){
+if(idx>=queue.length)return Promise.resolve();
+var item=queue[idx++];
+return readAsArrayBuffer(item.path).then(decodewithworker).then(function(parsed){
+if(parsed)self.apngs[item.name]=parsed;
 }).catch(function(){}).then(next);
 }
 var slots=[];
-for(var i=0;i<Math.min(3,queue.length);i++)slots.push(next());
+for(var i=0;i<Math.min(2,queue.length);i++)slots.push(next());
 return Promise.all(slots);
 };
 }
@@ -634,9 +736,11 @@ list.each(function(){
 var obj=${'$'}(this);
 obj.attr("data-greedfreed","1");
 var done=false;
+var killtid=0;
 function kill(){
 if(done)return;
 done=true;
+if(killtid){clearTimeout(killtid);killtid=0;}
 obj.stop(true,false).remove();
 n++;
 if(pm.wait==="true"&&cnt===n)that.kag.ftag.nextOrder();
@@ -645,7 +749,7 @@ if(dur<=0||!obj.is(":visible")){
 kill();
 }else{
 obj.stop(true,false).fadeOut(dur,kill);
-setTimeout(kill,dur+120);
+killtid=setTimeout(kill,dur+120);
 }
 });
 if(pm.wait==="false")this.kag.ftag.nextOrder();
@@ -683,14 +787,12 @@ var autofree=(pm.free===true||pm.free==="true");
 var fukipop=(pm.name==="debi_fuki_show"||pm.name==="kupya_fuki_show"||pm.name==="kupya_fuki2_show"||pm.name==="kupya_fuki3_show");
 var escname=cssesc(pm.name);
 ${'$'}("#tyrano_base").find("canvas."+escname+"[data-greedfreed='1']").each(function(){
-clearapngtimers(this);
-${'$'}(this).stop(true,false).remove();
+dropcanvas(this);
 });
 var existing=targetlayer.find("canvas."+escname);
 if(!this.kag.dc.apng.played[pm.name]||this.kag.dc.apng.played[pm.name].layer!==layer||existing.length===0){
 ${'$'}("#tyrano_base").find("canvas."+escname).each(function(){
-clearapngtimers(this);
-${'$'}(this).stop(true,false).remove();
+dropcanvas(this);
 });
 var newc=document.createElement("canvas");
 newc.className=String(pm.name||"");
@@ -709,9 +811,8 @@ var data=this.kag.dc.apng.apngs[pm.name];
 this.kag.dc.apng.played[pm.name]={layer:layer,page:pm.mode?null:pm.page};
 function finishfree(){
 if(!autofree||raw.greedgen!==gen)return;
-clearapngtimers(raw);
 if(that.kag.dc.apng.played[pm.name])delete that.kag.dc.apng.played[pm.name];
-canvas.stop(true,false).remove();
+dropcanvas(raw);
 if(pm.name==="meake_")purgeapng(["meake","metozi","metozi_","meake_"]);
 }
 playAPNG(data,raw,Number(pm.x)||0,Number(pm.y)||0,Number(pm.width)||300,Number(pm.height)||300,false,finishfree,function(index){
@@ -721,15 +822,15 @@ var tot=0;
 if(data&&data.delays){
 for(var i=0;i<data.delays.length;i++)tot+=data.delays[i]||0;
 }
+if(!raw.greedtimers)raw.greedtimers=[];
 if(autofree){
-setTimeout(finishfree,tot+400);
+raw.greedtimers.push(setTimeout(finishfree,tot+400));
 }else if(fukipop){
-setTimeout(function(){
+raw.greedtimers.push(setTimeout(function(){
 if(raw.greedgen!==gen)return;
-clearapngtimers(raw);
 if(that.kag.dc.apng.played[pm.name])delete that.kag.dc.apng.played[pm.name];
-canvas.stop(true,false).remove();
-},tot+600);
+dropcanvas(raw);
+},tot+600));
 }
 this.kag.ftag.nextOrder();
 };
@@ -777,10 +878,12 @@ var obj=${'$'}(this);
 obj.attr("data-greedfreed","1");
 clearapngtimers(raw);
 var done=false;
+var killtid=0;
 function kill(){
 if(done)return;
 done=true;
-obj.stop(true,false).remove();
+if(killtid){clearTimeout(killtid);killtid=0;}
+dropcanvas(raw);
 n++;
 if(waitflag&&cnt===n&&!stopflag)that.kag.ftag.nextOrder();
 }
@@ -788,7 +891,7 @@ if(dur<=0||!obj.is(":visible")){
 kill();
 }else{
 obj.stop(true,false).fadeOut(dur,kill);
-setTimeout(kill,dur+120);
+killtid=setTimeout(kill,dur+120);
 }
 });
 if(!waitflag&&!stopflag)this.kag.ftag.nextOrder();
@@ -803,7 +906,7 @@ kl.greedgethook=true;
 var origget=kl[getfn];
 kl[getfn]=function(){
 ${'$'}(".blendlayer[data-greedfreed='1'],.blendlayer[data-greedflash='1']").stop(true,false).remove();
-${'$'}("#tyrano_base").find("canvas[data-greedfreed='1'],canvas.debi_fuki_show,canvas.kupya_fuki_show,canvas.kupya_fuki2_show,canvas.kupya_fuki3_show").each(function(){clearapngtimers(this);${'$'}(this).remove();});
+${'$'}("#tyrano_base").find("canvas[data-greedfreed='1'],canvas.debi_fuki_show,canvas.kupya_fuki_show,canvas.kupya_fuki2_show,canvas.kupya_fuki3_show").each(function(){dropcanvas(this);});
 return origget.apply(this,arguments);
 };
 }
@@ -825,8 +928,7 @@ var msgbg=msgel?String(msgel.find(".message_outer").css("background-image")||"")
 var inzyagan=msgbg.indexOf("Message_zyagan.png")!==-1;
 if(!backcfg){
 ${'$'}("#tyrano_base").find("canvas").each(function(){
-clearapngtimers(this);
-${'$'}(this).stop(true,false).remove();
+dropcanvas(this);
 });
 if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng){
 window.TYRANO.kag.dc.apng.played={};
@@ -842,7 +944,7 @@ kl.setLayerHtml.greedhooked=true;
 }
 document.addEventListener("DOMContentLoaded",patchtap,true);
 var hookticks=0;
-var hooktimer=setInterval(function(){
+function schedulehook(){
 hookticks++;
 hookengine();
 var mt=window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.ftag&&window.TYRANO.kag.ftag.master_tag;
@@ -851,11 +953,12 @@ var blendok=mt&&mt.layermode&&mt.layermode.greedhooked&&mt.free_layermode&&mt.fr
 var apngtagok=mt&&mt.play_apng&&mt.play_apng.greedhooked&&mt.free_apng&&mt.free_apng.greedhooked&&mt.position&&mt.position.greedhooked;
 var apngok=!cfg.mem||(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.dc&&window.TYRANO.kag.dc.apng&&window.TYRANO.kag.dc.apng.greedhooked);
 var layerok=kl&&kl.setLayerHtml&&kl.setLayerHtml.greedhooked;
-var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed&&mt&&mt.tap_effect_start;
-if((blendok&&apngtagok&&apngok&&layerok&&tapok)||hookticks>=1200){
-clearInterval(hooktimer);
+var tapok=window.${'$'}&&window.${'$'}.event&&window.${'$'}.event.tap&&window.${'$'}.event.tap.greedfixed;
+if(!(blendok&&apngtagok&&apngok&&layerok&&tapok)&&hookticks<280){
+setTimeout(schedulehook,hookticks<50?100:500);
 }
-},100);
+}
+setTimeout(schedulehook,100);
 function unlockaudio(){
 try{
 if(window.Howler&&window.Howler.ctx&&window.Howler.ctx.state==="suspended")window.Howler.ctx.resume();
@@ -938,12 +1041,21 @@ document.addEventListener("click",function(e){
 if(lpfired||twofired){e.preventDefault();e.stopImmediatePropagation();}
 },true);
 }
+var resizeraf=0;
+var orienttid=0;
 window.addEventListener("resize",function(){
+if(resizeraf)return;
+resizeraf=requestAnimationFrame(function(){
+resizeraf=0;
 if(window.TYRANO&&window.TYRANO.kag&&window.TYRANO.kag.config){
 applylayout(Number(window.TYRANO.kag.config.scWidth)||1280,Number(window.TYRANO.kag.config.scHeight)||960);
 }
 });
-window.addEventListener("orientationchange",function(){setTimeout(function(){window.dispatchEvent(new Event("resize"));},180);});
+});
+window.addEventListener("orientationchange",function(){
+if(orienttid)clearTimeout(orienttid);
+orienttid=setTimeout(function(){orienttid=0;window.dispatchEvent(new Event("resize"));},180);
+});
 })();
 </script>
 """.trimIndent()

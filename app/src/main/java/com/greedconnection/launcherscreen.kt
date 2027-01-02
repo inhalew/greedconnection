@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,8 +76,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 data class achievemententry(
@@ -91,7 +96,6 @@ fun launcherscreen(
     settings: usersettings,
     text: uitext,
     steam: steamstate,
-    download: downloadstate,
     notifsgranted: Boolean,
     onopenlang: () -> Unit,
     onchangetheme: (themepref) -> Unit,
@@ -125,10 +129,16 @@ fun launcherscreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(download.verifyresult) {
-        val res = download.verifyresult ?: return@LaunchedEffect
-        onconsumeverify()
-        snackbar.showSnackbar(if (res) text.snackverifyok else text.snackverifyfail)
+    LaunchedEffect(text) {
+        downloadhub.state
+            .map { it.verifyresult }
+            .distinctUntilChanged()
+            .collect { res ->
+                if (res != null) {
+                    onconsumeverify()
+                    snackbar.showSnackbar(if (res) text.snackverifyok else text.snackverifyfail)
+                }
+            }
     }
 
     LaunchedEffect(snackmessage) {
@@ -156,149 +166,163 @@ fun launcherscreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbar) }
     ) { innerpadding ->
-        Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerpadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
+                    .widthIn(max = 560.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                Text(
-                    text = "Greed Connection",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
                 ) {
-                    Surface(
-                        onClick = { showsettings = true },
-                        shape = RoundedCornerShape(controlradius),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.size(34.dp)
+                    Text(
+                        text = "Greed Connection",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = text.settings,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                        Surface(
+                            onClick = { showsettings = true },
+                            shape = RoundedCornerShape(controlradius),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = text.settings,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        langbutton(current = settings.lang, onclick = onopenlang)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(cardradius),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Image(
+                            painter = painterResource(id = R.drawable.devi),
+                            contentDescription = "Devil Connection",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .aspectRatio(16f / 9f)
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = "Devil Connection",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            Spacer(modifier = Modifier.height(2.dp))
+
+                            Text(
+                                text = "でびるコネクショん · AppID 3054820",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            actionblock(
+                                settings = settings,
+                                text = text,
+                                steam = steam,
+                                oninstall = oninstall,
+                                onpause = onpause,
+                                oncancel = oncancel,
+                                onplay = onplay,
+                                onrefresh = {
+                                    if (steam.connection == connstate.offline) {
+                                        onreconnect()
+                                    } else {
+                                        onrefreshsteam()
+                                    }
+                                }
                             )
                         }
                     }
-                    langbutton(current = settings.lang, onclick = onopenlang)
                 }
-            }
 
-            Surface(
-                shape = RoundedCornerShape(cardradius),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.devi),
-                        contentDescription = "Devil Connection",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp)
-                    ) {
-                        Text(
-                            text = "Devil Connection",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                Surface(
+                    shape = RoundedCornerShape(cardradius),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        inforow(
+                            icon = Icons.Outlined.AccountCircle,
+                            title = displayname,
+                            value = connlabel,
+                            onclick = if (steam.connection == connstate.offline) onreconnect else null
                         )
-
-                        Spacer(modifier = Modifier.height(2.dp))
-
-                        Text(
-                            text = "でびるコネクショん · AppID 3054820",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        rowdivider()
+                        inforow(
+                            icon = Icons.Outlined.Schedule,
+                            title = text.playtime,
+                            value = formatplaytime(steam.playtimemins, text.playtimeunit)
                         )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        actionblock(
-                            settings = settings,
-                            text = text,
-                            steam = steam,
-                            download = download,
-                            oninstall = oninstall,
-                            onpause = onpause,
-                            oncancel = oncancel,
-                            onplay = onplay,
-                            onrefresh = {
-                                if (steam.connection == connstate.offline) {
-                                    onreconnect()
-                                } else {
-                                    onrefreshsteam()
-                                }
-                            }
+                        rowdivider()
+                        inforow(
+                            icon = Icons.Outlined.EmojiEvents,
+                            title = text.achievements,
+                            value = achlabel,
+                            chevron = true,
+                            onclick = { showachievements = true }
+                        )
+                        rowdivider()
+                        inforow(
+                            icon = Icons.Outlined.CloudDone,
+                            title = text.steamcloud,
+                            value = cloudlabel
                         )
                     }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(cardradius),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    inforow(
-                        icon = Icons.Outlined.AccountCircle,
-                        title = displayname,
-                        value = connlabel,
-                        onclick = if (steam.connection == connstate.offline) onreconnect else null
-                    )
-                    rowdivider()
-                    inforow(
-                        icon = Icons.Outlined.Schedule,
-                        title = text.playtime,
-                        value = formatplaytime(steam.playtimemins, text.playtimeunit)
-                    )
-                    rowdivider()
-                    inforow(
-                        icon = Icons.Outlined.EmojiEvents,
-                        title = text.achievements,
-                        value = achlabel,
-                        chevron = true,
-                        onclick = { showachievements = true }
-                    )
-                    rowdivider()
-                    inforow(
-                        icon = Icons.Outlined.CloudDone,
-                        title = text.steamcloud,
-                        value = cloudlabel
-                    )
                 }
             }
         }
     }
 
     if (showsettings) {
+        val sheetstate = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val dl by downloadhub.state.collectAsStateWithLifecycle()
         ModalBottomSheet(
             onDismissRequest = { showsettings = false },
+            sheetState = sheetstate,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             settingssheet(
@@ -306,8 +330,8 @@ fun launcherscreen(
                 text = text,
                 accountname = displayname,
                 steamid = steam.steamid,
-                installed = download.phase == dlphase.installed,
-                verifying = download.verifying,
+                installed = dl.phase == dlphase.installed,
+                verifying = dl.verifying,
                 notifsgranted = notifsgranted,
                 onchangetheme = onchangetheme,
                 onchangeaspect = onchangeaspect,
@@ -373,8 +397,10 @@ fun launcherscreen(
     }
 
     if (showachievements) {
+        val achsheetstate = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showachievements = false },
+            sheetState = achsheetstate,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             achievementssheet(text = text, steam = steam)
@@ -387,13 +413,13 @@ private fun actionblock(
     settings: usersettings,
     text: uitext,
     steam: steamstate,
-    download: downloadstate,
     oninstall: () -> Unit,
     onpause: () -> Unit,
     oncancel: () -> Unit,
     onplay: () -> Unit,
     onrefresh: () -> Unit
 ) {
+    val download by downloadhub.state.collectAsStateWithLifecycle()
     if (steam.owned == null) {
         Text(
             text = if (steam.connection == connstate.offline) text.connoffline else text.checkinglib,
@@ -408,9 +434,9 @@ private fun actionblock(
                 border = BorderStroke(outlinewidth, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
             ) {
-                Text(text.btnrefreshlib, maxLines = 1)
+                Text(text.btnrefreshlib, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         } else {
             LinearProgressIndicator(
@@ -445,9 +471,9 @@ private fun actionblock(
             border = BorderStroke(outlinewidth, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .heightIn(min = 46.dp)
         ) {
-            Text(text.btnrefreshlib, maxLines = 1)
+            Text(text.btnrefreshlib, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         return
     }
@@ -459,7 +485,7 @@ private fun actionblock(
                 shape = RoundedCornerShape(controlradius),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Download,
@@ -467,7 +493,7 @@ private fun actionblock(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text.btninstall, maxLines = 1)
+                Text(text.btninstall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -484,13 +510,24 @@ private fun actionblock(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(8.dp))
-            LinearProgressIndicator(
-                strokeCap = StrokeCap.Round,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-            )
+            if (download.bytestotal > 0L && download.bytesdone > 0L) {
+                LinearProgressIndicator(
+                    progress = { download.progress },
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+            } else {
+                LinearProgressIndicator(
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = oncancel,
@@ -498,9 +535,9 @@ private fun actionblock(
                 border = BorderStroke(outlinewidth, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .heightIn(min = 44.dp)
             ) {
-                Text(text.btncancel, maxLines = 1)
+                Text(text.btncancel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -568,9 +605,9 @@ private fun actionblock(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
-                    Text(if (isactive) text.btnpause else text.btnresume, maxLines = 1)
+                    Text(if (isactive) text.btnpause else text.btnresume, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = oncancel,
@@ -579,9 +616,9 @@ private fun actionblock(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
-                    Text(text.btncancel, maxLines = 1)
+                    Text(text.btncancel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -610,9 +647,9 @@ private fun actionblock(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
-                    Text(text.btnretry, maxLines = 1)
+                    Text(text.btnretry, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = oncancel,
@@ -621,9 +658,9 @@ private fun actionblock(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
-                    Text(text.btncancel, maxLines = 1)
+                    Text(text.btncancel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -642,7 +679,7 @@ private fun actionblock(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .heightIn(min = 46.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
@@ -650,7 +687,7 @@ private fun actionblock(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text.btnplay, maxLines = 1)
+                        Text(text.btnplay, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     FilledTonalButton(
                         onClick = oninstall,
@@ -658,7 +695,7 @@ private fun actionblock(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .heightIn(min = 46.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Download,
@@ -666,7 +703,7 @@ private fun actionblock(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (langmismatch) text.btnapplyshort else text.btnupdate, maxLines = 1)
+                        Text(if (langmismatch) text.btnapplyshort else text.btnupdate, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             } else {
@@ -675,7 +712,7 @@ private fun actionblock(
                     shape = RoundedCornerShape(controlradius),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .heightIn(min = 46.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
@@ -683,7 +720,7 @@ private fun actionblock(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text.btnplay, maxLines = 1)
+                    Text(text.btnplay, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -1187,9 +1224,12 @@ private fun achievementssheet(text: uitext, steam: steamstate) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 360.dp)
             ) {
-                itemsIndexed(steam.achievements) { index, item ->
+                itemsIndexed(
+                    items = steam.achievements,
+                    key = { index, item -> "${item.title}_$index" }
+                ) { index, item ->
                     val desc = if (item.hidden && !item.unlocked && item.detail.isBlank()) {
                         text.hiddenach
                     } else {

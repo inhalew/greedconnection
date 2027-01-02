@@ -1,5 +1,7 @@
 package com.greedconnection
 
+import android.Manifest
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,14 +9,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.cdn.Client
 import `in`.dragonbra.javasteam.steam.cdn.Server
@@ -49,6 +55,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.BitSet
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -82,6 +89,7 @@ data class downloadstate(
 
 object gamefiles {
     val savelock = Any()
+    @Volatile private var migratedsteamid = 0L
 
     fun gamedir(context: Context): File {
         val base = context.getExternalFilesDir("game") ?: File(context.filesDir, "game")
@@ -94,22 +102,25 @@ object gamefiles {
         val base = if (steamid > 0L) File(root, steamid.toString()) else root
         val sub = File(base, "_storage")
         if (!sub.exists()) sub.mkdirs()
-        if (steamid > 0L) {
+        if (steamid > 0L && migratedsteamid != steamid) {
             synchronized(savelock) {
-                val legacy = File(root, "_storage")
-                val hasnew = sub.listFiles()?.any { it.isFile && it.name.endsWith(".sav", ignoreCase = true) } == true
-                if (!hasnew && legacy.exists() && legacy.isDirectory) {
-                    val oldfiles = legacy.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", ignoreCase = true) }.orEmpty()
-                    if (oldfiles.isNotEmpty()) {
-                        for (src in oldfiles) {
-                            val dst = File(sub, src.name)
-                            runCatching {
-                                src.copyTo(dst, overwrite = false)
-                                dst.setLastModified(src.lastModified())
+                if (migratedsteamid != steamid) {
+                    val legacy = File(root, "_storage")
+                    val hasnew = sub.listFiles()?.any { it.isFile && it.name.endsWith(".sav", ignoreCase = true) } == true
+                    if (!hasnew && legacy.exists() && legacy.isDirectory) {
+                        val oldfiles = legacy.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", ignoreCase = true) }.orEmpty()
+                        if (oldfiles.isNotEmpty()) {
+                            for (src in oldfiles) {
+                                val dst = File(sub, src.name)
+                                runCatching {
+                                    src.copyTo(dst, overwrite = false)
+                                    dst.setLastModified(src.lastModified())
+                                }
                             }
+                            legacy.renameTo(File(root, "legacystorage"))
                         }
-                        legacy.renameTo(File(root, "legacystorage"))
                     }
+                    migratedsteamid = steamid
                 }
             }
         }
@@ -122,7 +133,16 @@ object gamefiles {
     fun statefile(context: Context): File = File(gamedir(context), "app.asar.state")
     fun manifestfile(context: Context): File = File(gamedir(context), "app.asar.manifest")
 
+    fun recoverbackup(context: Context) {
+        val target = asarfile(context)
+        val bak = backupfile(context)
+        if (!target.exists() && !partfile(context).exists() && bak.exists() && bak.length() > 1024L * 1024L) {
+            runCatching { bak.renameTo(target) }
+        }
+    }
+
     fun isinstalled(context: Context): Boolean {
+        recoverbackup(context)
         val f = asarfile(context)
         return f.exists() && f.length() > 1024L * 1024L && !partfile(context).exists()
     }
@@ -150,47 +170,55 @@ object gamefiles {
 object downloadhub {
     private val mutablestate = MutableStateFlow(downloadstate())
     val state: StateFlow<downloadstate> = mutablestate.asStateFlow()
+    private val statelock = Any()
+    @Volatile internal var pauserequested = false
+    @Volatile internal var transitionbusy = false
 
     fun refreshinstalled(context: Context) {
-        val cur = mutablestate.value.phase
-        if (cur == dlphase.preparing || cur == dlphase.downloading || cur == dlphase.paused || cur == dlphase.waitingwifi) {
-            return
-        }
-        val f = gamefiles.asarfile(context)
-        if (gamefiles.isinstalled(context)) {
-            mutablestate.update {
-                it.copy(
-                    phase = dlphase.installed,
-                    bytesdone = f.length(),
-                    bytestotal = f.length(),
-                    speedbps = 0L,
-                    errormsg = null
-                )
+        synchronized(statelock) {
+            if (transitionbusy) return
+            val cur = mutablestate.value.phase
+            if (cur == dlphase.preparing || cur == dlphase.downloading || cur == dlphase.paused || cur == dlphase.waitingwifi) {
+                return
             }
-        } else {
-            val part = gamefiles.partfile(context)
-            val st = gamefiles.statefile(context)
-            if (part.exists() && st.exists() && st.length() > 16) {
-                val info = readstatepreview(st)
-                if (info != null) {
-                    mutablestate.update {
-                        it.copy(
-                            phase = dlphase.paused,
-                            bytesdone = info.first,
-                            bytestotal = info.second,
-                            speedbps = 0L
-                        )
-                    }
-                    return
+            gamefiles.recoverbackup(context)
+            val f = gamefiles.asarfile(context)
+            val len = f.length()
+            if (f.exists() && len > 1024L * 1024L && !gamefiles.partfile(context).exists()) {
+                mutablestate.update {
+                    it.copy(
+                        phase = dlphase.installed,
+                        bytesdone = len,
+                        bytestotal = len,
+                        speedbps = 0L,
+                        errormsg = null
+                    )
                 }
-            }
-            mutablestate.update {
-                it.copy(
-                    phase = dlphase.notinstalled,
-                    bytesdone = 0L,
-                    bytestotal = 0L,
-                    speedbps = 0L
-                )
+            } else {
+                val part = gamefiles.partfile(context)
+                val st = gamefiles.statefile(context)
+                if (part.exists() && st.exists() && st.length() > 16) {
+                    val info = readstatepreview(st)
+                    if (info != null) {
+                        mutablestate.update {
+                            it.copy(
+                                phase = dlphase.paused,
+                                bytesdone = info.first,
+                                bytestotal = info.second,
+                                speedbps = 0L
+                            )
+                        }
+                        return
+                    }
+                }
+                mutablestate.update {
+                    it.copy(
+                        phase = dlphase.notinstalled,
+                        bytesdone = 0L,
+                        bytestotal = 0L,
+                        speedbps = 0L
+                    )
+                }
             }
         }
     }
@@ -224,23 +252,40 @@ object downloadhub {
     }
 
     fun start(context: Context) {
+        pauserequested = false
         val intent = Intent(context, depotservice::class.java).setAction(depotservice.actionstart)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure { err ->
+            Log.w("greeddl", "start service failed: ${err.javaClass.simpleName}")
+            mutablestate.update {
+                it.copy(
+                    phase = dlphase.error,
+                    speedbps = 0L,
+                    errormsg = "Cannot start background download right now"
+                )
+            }
         }
     }
 
     fun pause(context: Context) {
         val cur = mutablestate.value.phase
         if (cur != dlphase.preparing && cur != dlphase.downloading && cur != dlphase.waitingwifi) return
+        pauserequested = true
         if (cur == dlphase.waitingwifi) {
             mutablestate.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
             return
         }
-        runCatching {
+        val sent = runCatching {
             context.startService(Intent(context, depotservice::class.java).setAction(depotservice.actionpause))
+            true
+        }.getOrDefault(false)
+        if (!sent) {
+            mutablestate.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
         }
     }
 
@@ -253,8 +298,13 @@ object downloadhub {
         }.onFailure {
             val app = context.applicationContext as? App
             app?.appscope?.launch {
-                gamefiles.partfile(context.applicationContext).delete()
-                gamefiles.statefile(context.applicationContext).delete()
+                transitionbusy = true
+                try {
+                    gamefiles.partfile(context.applicationContext).delete()
+                    gamefiles.statefile(context.applicationContext).delete()
+                } finally {
+                    transitionbusy = false
+                }
                 refreshinstalled(context.applicationContext)
             }
         }
@@ -274,12 +324,18 @@ object downloadhub {
             }
         }
         app?.appscope?.launch {
-            val ok = gamefiles.uninstall(context.applicationContext)
-            app.storage.saveinstalledmanifest(0L)
-            app.storage.saveinstalleddepot(0)
-            app.steam.markuninstalled()
-            mutablestate.update {
-                it.copy(phase = dlphase.notinstalled, bytesdone = 0L, bytestotal = 0L, speedbps = 0L, errormsg = null)
+            transitionbusy = true
+            val ok = try {
+                val deleted = gamefiles.uninstall(context.applicationContext)
+                app.storage.saveinstalledmanifest(0L)
+                app.storage.saveinstalleddepot(0)
+                app.steam.markuninstalled()
+                mutablestate.update {
+                    it.copy(phase = dlphase.notinstalled, bytesdone = 0L, bytestotal = 0L, speedbps = 0L, errormsg = null)
+                }
+                deleted
+            } finally {
+                transitionbusy = false
             }
             ondone?.invoke(ok)
         }
@@ -291,18 +347,32 @@ class depotservice : Service() {
     private var workerjob: Job? = null
     private var cleanupjob: Job? = null
     private val cancelled = AtomicBoolean(false)
+    private val paused = AtomicBoolean(false)
     private var activewakelock: PowerManager.WakeLock? = null
+    private var activewifilock: WifiManager.WifiLock? = null
     private var lastnotiftime = 0L
+    private var notifmgr: NotificationManager? = null
+    private var contentpi: PendingIntent? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        notifmgr = getSystemService(NotificationManager::class.java)
+        val openintent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        contentpi = PendingIntent.getActivity(
+            this,
+            0,
+            openintent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         ensurechannel()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        cancelled.set(true)
+        paused.set(true)
+        downloadhub.pauserequested = true
         val prev = workerjob
         workerjob = null
         prev?.cancel()
@@ -313,6 +383,7 @@ class depotservice : Service() {
                 it
             }
         }
+        notifydone("Devil Connection", "Download paused by system")
         releasewakelock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
@@ -321,13 +392,24 @@ class depotservice : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             actionpause -> {
+                paused.set(true)
+                downloadhub.pauserequested = true
                 val hadactive = workerjob?.isActive == true
-                workerjob?.cancel()
+                val prev = workerjob
                 workerjob = null
-                scope.launch {
-                    val haspartial = gamefiles.partfile(this@depotservice).exists() && !gamefiles.isinstalled(this@depotservice)
-                    if (hadactive || haspartial) {
-                        downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
+                prev?.cancel()
+                val oldcleanup = cleanupjob
+                cleanupjob = scope.launch {
+                    downloadhub.transitionbusy = true
+                    try {
+                        runCatching { oldcleanup?.join() }
+                        runCatching { prev?.join() }
+                        val haspartial = gamefiles.partfile(this@depotservice).exists() && !gamefiles.isinstalled(this@depotservice)
+                        if (hadactive || haspartial) {
+                            downloadhub.update { it.copy(phase = dlphase.paused, speedbps = 0L) }
+                        }
+                    } finally {
+                        downloadhub.transitionbusy = false
                     }
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -336,26 +418,66 @@ class depotservice : Service() {
 
             actioncancel -> {
                 cancelled.set(true)
+                paused.set(false)
                 val prev = workerjob
                 workerjob = null
                 prev?.cancel()
-                cleanupjob?.cancel()
+                val oldcleanup = cleanupjob
                 cleanupjob = scope.launch {
-                    runCatching { prev?.join() }
-                    gamefiles.partfile(this@depotservice).delete()
-                    gamefiles.statefile(this@depotservice).delete()
-                    val existing = gamefiles.asarfile(this@depotservice)
-                    if (gamefiles.isinstalled(this@depotservice)) {
-                        downloadhub.update {
-                            it.copy(
-                                phase = dlphase.installed,
-                                bytesdone = existing.length(),
-                                bytestotal = existing.length(),
-                                speedbps = 0L,
-                                errormsg = null
-                            )
+                    downloadhub.transitionbusy = true
+                    try {
+                        runCatching { oldcleanup?.join() }
+                        runCatching { prev?.join() }
+                        gamefiles.partfile(this@depotservice).delete()
+                        gamefiles.statefile(this@depotservice).delete()
+                        val existing = gamefiles.asarfile(this@depotservice)
+                        val len = existing.length()
+                        if (gamefiles.isinstalled(this@depotservice)) {
+                            downloadhub.update {
+                                it.copy(
+                                    phase = dlphase.installed,
+                                    bytesdone = len,
+                                    bytestotal = len,
+                                    speedbps = 0L,
+                                    errormsg = null
+                                )
+                            }
+                        } else {
+                            downloadhub.update {
+                                it.copy(
+                                    phase = dlphase.notinstalled,
+                                    bytesdone = 0L,
+                                    bytestotal = 0L,
+                                    speedbps = 0L,
+                                    errormsg = null
+                                )
+                            }
                         }
-                    } else {
+                    } finally {
+                        downloadhub.transitionbusy = false
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+
+            actionuninstall -> {
+                cancelled.set(true)
+                paused.set(false)
+                val prev = workerjob
+                workerjob = null
+                prev?.cancel()
+                val oldcleanup = cleanupjob
+                cleanupjob = scope.launch {
+                    downloadhub.transitionbusy = true
+                    try {
+                        runCatching { oldcleanup?.join() }
+                        runCatching { prev?.join() }
+                        gamefiles.uninstall(this@depotservice)
+                        val app = application as? App
+                        app?.storage?.saveinstalledmanifest(0L)
+                        app?.storage?.saveinstalleddepot(0)
+                        app?.steam?.markuninstalled()
                         downloadhub.update {
                             it.copy(
                                 phase = dlphase.notinstalled,
@@ -365,33 +487,8 @@ class depotservice : Service() {
                                 errormsg = null
                             )
                         }
-                    }
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
-            }
-
-            actionuninstall -> {
-                cancelled.set(true)
-                val prev = workerjob
-                workerjob = null
-                prev?.cancel()
-                cleanupjob?.cancel()
-                cleanupjob = scope.launch {
-                    runCatching { prev?.join() }
-                    gamefiles.uninstall(this@depotservice)
-                    val app = application as? App
-                    app?.storage?.saveinstalledmanifest(0L)
-                    app?.storage?.saveinstalleddepot(0)
-                    app?.steam?.markuninstalled()
-                    downloadhub.update {
-                        it.copy(
-                            phase = dlphase.notinstalled,
-                            bytesdone = 0L,
-                            bytestotal = 0L,
-                            speedbps = 0L,
-                            errormsg = null
-                        )
+                    } finally {
+                        downloadhub.transitionbusy = false
                     }
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -400,9 +497,19 @@ class depotservice : Service() {
 
             else -> {
                 cancelled.set(false)
+                paused.set(false)
+                downloadhub.pauserequested = false
                 startforegroundnotif(buildnotif("Preparing download...", 0, true))
                 if (workerjob?.isActive != true) {
-                    workerjob = scope.launch { rundownload() }
+                    val waitcleanup = cleanupjob
+                    val prev = workerjob
+                    workerjob = scope.launch {
+                        runCatching { waitcleanup?.join() }
+                        runCatching { prev?.join() }
+                        if (!cancelled.get() && !paused.get()) {
+                            rundownload()
+                        }
+                    }
                 }
             }
         }
@@ -418,21 +525,41 @@ class depotservice : Service() {
         super.onDestroy()
     }
 
+    private fun acquirelocks() {
+        releasewakelock()
+        val pm = getSystemService(PowerManager::class.java)
+        val wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "greedconnection:dl")
+        activewakelock = wl
+        runCatching { wl?.acquire(3L * 60L * 60L * 1000L) }
+        val wm = applicationContext.getSystemService(WifiManager::class.java)
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        val wifilock = runCatching { wm?.createWifiLock(mode, "greedconnection:wifi") }.getOrNull()
+        activewifilock = wifilock
+        runCatching { wifilock?.acquire() }
+    }
+
     private fun releasewakelock() {
         val wl = activewakelock
         activewakelock = null
         if (wl?.isHeld == true) runCatching { wl.release() }
+        val wf = activewifilock
+        activewifilock = null
+        if (wf?.isHeld == true) runCatching { wf.release() }
     }
 
     private fun ensurechannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 downloadchannel,
                 "Game Downloads",
                 NotificationManager.IMPORTANCE_LOW
             )
-            nm.createNotificationChannel(ch)
+            notifmgr?.createNotificationChannel(ch)
         }
     }
 
@@ -444,20 +571,17 @@ class depotservice : Service() {
         }
     }
 
+    private fun canpostnotif(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun buildnotif(subtitle: String, percent: Int, indeterminate: Boolean): Notification {
-        val openintent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            openintent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
         return NotificationCompat.Builder(this, downloadchannel)
             .setSmallIcon(R.drawable.iclauncherfg)
             .setContentTitle("Devil Connection")
             .setContentText(subtitle)
-            .setContentIntent(pi)
+            .setContentIntent(contentpi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, percent.coerceIn(0, 100), indeterminate)
@@ -465,46 +589,51 @@ class depotservice : Service() {
     }
 
     private fun notifyprogress(subtitle: String, percent: Int, indeterminate: Boolean, force: Boolean = false) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (!force && now - lastnotiftime < 600L) return
         lastnotiftime = now
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(downloadnotifid, buildnotif(subtitle, percent, indeterminate))
+        if (!canpostnotif()) return
+        runCatching {
+            notifmgr?.notify(downloadnotifid, buildnotif(subtitle, percent, indeterminate))
+        }
     }
 
     private fun notifydone(title: String, subtitle: String) {
-        val openintent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val pi = PendingIntent.getActivity(
-            this,
-            1,
-            openintent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        if (!canpostnotif()) return
         val n = NotificationCompat.Builder(this, downloadchannel)
             .setSmallIcon(R.drawable.iclauncherfg)
             .setContentTitle(title)
             .setContentText(subtitle)
-            .setContentIntent(pi)
+            .setContentIntent(contentpi)
             .setAutoCancel(true)
             .build()
-        getSystemService(NotificationManager::class.java).notify(downloadnotifid + 1, n)
+        runCatching {
+            notifmgr?.notify(downloadnotifid + 1, n)
+        }
     }
 
     private fun isonwifi(): Boolean {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return false
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        ) {
+            return true
+        }
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
+
+    private fun isstopped(): Boolean = cancelled.get() || paused.get() || downloadhub.pauserequested
 
     private fun verifyfilesha(file: File, expected: ByteArray): Boolean {
         if (expected.isEmpty()) return true
         val md = MessageDigest.getInstance("SHA-1")
-        val buf = ByteArray(128 * 1024)
+        val buf = ByteArray(1024 * 1024)
         FileInputStream(file).use { input ->
             while (true) {
+                if (isstopped()) return false
                 val n = input.read(buf)
                 if (n <= 0) break
                 md.update(buf, 0, n)
@@ -533,8 +662,19 @@ class depotservice : Service() {
         }
     }
 
+    private fun chooseworkercount(): Int {
+        val am = getSystemService(ActivityManager::class.java) ?: return 8
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        val lowram = am.isLowRamDevice || (mi.totalMem in 1L until 4_500_000_000L)
+        return if (lowram) 6 else 8
+    }
+
     private suspend fun rundownload() {
         val app = application as App
+        var origmaxreq = -1
+        var origmaxhost = -1
+        var dispatchref: okhttp3.Dispatcher? = null
         try {
             if (app.storage.loadsettings().wifionly && !isonwifi()) {
                 downloadhub.update { it.copy(phase = dlphase.waitingwifi, speedbps = 0L) }
@@ -573,10 +713,12 @@ class depotservice : Service() {
             }
             val fastservers = servers.take(4)
 
-            steam.configuration.httpClient.dispatcher.apply {
-                maxRequests = 64
-                maxRequestsPerHost = 16
-            }
+            val disp = steam.configuration.httpClient.dispatcher
+            dispatchref = disp
+            origmaxreq = disp.maxRequests
+            origmaxhost = disp.maxRequestsPerHost
+            disp.maxRequests = maxOf(origmaxreq, 64)
+            disp.maxRequestsPerHost = maxOf(origmaxhost, 16)
 
             val reqcode = withTimeout(15000) {
                 content.getManifestRequestCode(depotid, targetappid, manifestgid, "public", null, scope).await()
@@ -609,153 +751,173 @@ class depotservice : Service() {
                 part.delete()
             }
 
-            if (completed.isEmpty && existing.exists() && oldmanifestfile.exists()) {
-                val freebefore = part.parentFile?.usableSpace ?: Long.MAX_VALUE
-                if (freebefore < totalsize + 128L * 1024L * 1024L) {
-                    throw IllegalStateException("Not enough storage (${formatgb(freebefore)} GB free)")
-                }
-                notifyprogress("Reusing unchanged game files...", 0, true, force = true)
-                applydelta(existing, oldmanifestfile, part, chunks, completed)
-            }
-
-            val initialbytes = AtomicLong(0L)
-            for (i in chunks.indices) {
-                if (completed.get(i)) initialbytes.addAndGet(chunks[i].uncompressedLength.toLong())
-            }
-
-            val needed = (totalsize - initialbytes.get()).coerceAtLeast(0L) + 128L * 1024L * 1024L
-            val avail = part.parentFile?.usableSpace ?: Long.MAX_VALUE
-            if (avail < needed) {
-                throw IllegalStateException("Not enough storage (${formatgb(avail)} GB free)")
-            }
-
-            releasewakelock()
-            val pm = getSystemService(PowerManager::class.java)
-            val wakelock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "greedconnection:dl")
-            activewakelock = wakelock
-            wakelock?.acquire(60L * 60L * 1000L)
-
-            val raf = RandomAccessFile(part, "rw")
+            acquirelocks()
             try {
-                val channel = raf.channel
-                val bitlock = Any()
-                val donebytes = AtomicLong(initialbytes.get())
-                val queueidx = AtomicInteger(0)
-                val serveridx = AtomicInteger(0)
-                val worklist = chunks.indices.filter { !completed.get(it) }
-
-                downloadhub.update {
-                    it.copy(
-                        phase = dlphase.downloading,
-                        bytesdone = donebytes.get(),
-                        bytestotal = totalsize,
-                        speedbps = 0L
-                    )
+                if (completed.isEmpty && existing.exists() && oldmanifestfile.exists()) {
+                    val freebefore = part.parentFile?.usableSpace ?: Long.MAX_VALUE
+                    if (freebefore < totalsize + 128L * 1024L * 1024L) {
+                        throw IllegalStateException("Not enough storage (${formatgb(freebefore)} GB free)")
+                    }
+                    notifyprogress("Reusing unchanged game files...", 0, true, force = true)
+                    applydelta(existing, oldmanifestfile, part, totalsize, chunks, completed)
+                    if (isstopped()) throw CancellationException()
                 }
 
-                val speedjob = scope.launch {
-                    val samples = ArrayDeque<Pair<Long, Long>>()
-                    val startnow = System.currentTimeMillis()
-                    samples.addLast(startnow to donebytes.get())
-                    var tick = 0
-                    while (isActive) {
-                        delay(500)
-                        tick += 1
-                        val nowt = System.currentTimeMillis()
-                        val nowb = donebytes.get()
-                        samples.addLast(nowt to nowb)
-                        while (samples.size > 2 && nowt - samples.first().first > 4000L) {
-                            samples.removeFirst()
-                        }
-                        val first = samples.first()
-                        val dt = (nowt - first.first).coerceAtLeast(250L)
-                        val bps = ((nowb - first.second).coerceAtLeast(0L) * 1000L) / dt
-                        val pct = if (totalsize > 0L) ((nowb * 100L) / totalsize).toInt() else 0
-                        val mb = bps / (1024.0 * 1024.0)
-                        val gb = nowb / (1024.0 * 1024.0 * 1024.0)
-                        val totgb = totalsize / (1024.0 * 1024.0 * 1024.0)
-                        downloadhub.update {
-                            it.copy(
-                                phase = dlphase.downloading,
-                                bytesdone = nowb,
-                                bytestotal = totalsize,
-                                speedbps = bps
-                            )
-                        }
-                        notifyprogress(
-                            String.format(Locale.US, "%.2f / %.2f GB · %.1f MB/s", gb, totgb, mb),
-                            pct,
-                            false
+                val initialbytes = AtomicLong(0L)
+                for (i in chunks.indices) {
+                    if (completed.get(i)) initialbytes.addAndGet(chunks[i].uncompressedLength.toLong())
+                }
+
+                val needed = (totalsize - initialbytes.get()).coerceAtLeast(0L) + 128L * 1024L * 1024L
+                val avail = part.parentFile?.usableSpace ?: Long.MAX_VALUE
+                if (avail < needed) {
+                    throw IllegalStateException("Not enough storage (${formatgb(avail)} GB free)")
+                }
+
+                val workercount = chooseworkercount()
+                val failcounts = ConcurrentHashMap<String, AtomicInteger>()
+
+                val raf = RandomAccessFile(part, "rw")
+                try {
+                    if (raf.length() < totalsize) {
+                        raf.setLength(totalsize)
+                    }
+                    val channel = raf.channel
+                    val bitlock = Any()
+                    val donebytes = AtomicLong(initialbytes.get())
+                    val queueidx = AtomicInteger(0)
+                    val serveridx = AtomicInteger(0)
+                    val worklist = chunks.indices.filter { !completed.get(it) }
+
+                    downloadhub.update {
+                        it.copy(
+                            phase = dlphase.downloading,
+                            bytesdone = donebytes.get(),
+                            bytestotal = totalsize,
+                            speedbps = 0L
                         )
-                        if (tick % 6 == 0 && !cancelled.get()) {
-                            synchronized(bitlock) {
-                                savebitset(stfile, manifestgid, chunks.size, nowb, totalsize, completed)
+                    }
+
+                    val speedjob = scope.launch {
+                        val samples = ArrayDeque<Pair<Long, Long>>()
+                        val startnow = SystemClock.elapsedRealtime()
+                        samples.addLast(startnow to donebytes.get())
+                        var tick = 0
+                        while (isActive) {
+                            delay(500)
+                            tick += 1
+                            val nowt = SystemClock.elapsedRealtime()
+                            val nowb = donebytes.get()
+                            samples.addLast(nowt to nowb)
+                            while (samples.size > 2 && nowt - samples.first().first > 4000L) {
+                                samples.removeFirst()
+                            }
+                            val first = samples.first()
+                            val dt = (nowt - first.first).coerceAtLeast(250L)
+                            val bps = ((nowb - first.second).coerceAtLeast(0L) * 1000L) / dt
+                            val pct = if (totalsize > 0L) ((nowb * 100L) / totalsize).toInt() else 0
+                            val mb = bps / (1024.0 * 1024.0)
+                            val gb = nowb / (1024.0 * 1024.0 * 1024.0)
+                            val totgb = totalsize / (1024.0 * 1024.0 * 1024.0)
+                            downloadhub.update {
+                                it.copy(
+                                    phase = dlphase.downloading,
+                                    bytesdone = nowb,
+                                    bytestotal = totalsize,
+                                    speedbps = bps
+                                )
+                            }
+                            notifyprogress(
+                                String.format(Locale.US, "%.2f / %.2f GB · %.1f MB/s", gb, totgb, mb),
+                                pct,
+                                false
+                            )
+                            if (tick % 20 == 0 && !cancelled.get()) {
+                                val snap = synchronized(bitlock) { completed.clone() as BitSet }
+                                runCatching { channel.force(false) }
+                                savebitset(stfile, manifestgid, chunks.size, nowb, totalsize, snap)
                             }
                         }
                     }
-                }
 
-                try {
-                    coroutineScope {
-                        val workers = List(12) {
-                            async(Dispatchers.IO) {
-                                val buffer = ByteArray(2 * 1024 * 1024)
-                                while (isActive) {
-                                    if (app.storage.loadsettings().wifionly && !isonwifi()) {
-                                        throw wifirequiredexception()
-                                    }
-                                    val pos = queueidx.getAndIncrement()
-                                    if (pos >= worklist.size) break
-                                    val ci = worklist[pos]
-                                    val chunk = chunks[ci]
-                                    val dest = if (chunk.uncompressedLength <= buffer.size) {
-                                        buffer
-                                    } else {
-                                        ByteArray(chunk.uncompressedLength)
-                                    }
-                                    val written = downloadchunkretry(cdn, depotid, chunk, fastservers, servers, serveridx, dest, depotkey)
-                                    if (written <= 0 || written > dest.size || chunk.offset + written.toLong() > totalsize) {
-                                        throw IllegalStateException("Corrupted chunk length")
-                                    }
-                                    val bb = ByteBuffer.wrap(dest, 0, written)
-                                    var filepos = chunk.offset
-                                    while (bb.hasRemaining()) {
-                                        val n = channel.write(bb, filepos)
-                                        filepos += n.toLong()
-                                    }
-                                    donebytes.addAndGet(written.toLong())
-                                    synchronized(bitlock) {
-                                        completed.set(ci)
+                    try {
+                        coroutineScope {
+                            val workers = List(workercount) {
+                                async(Dispatchers.IO) {
+                                    var buffer = ByteArray(1024 * 1024)
+                                    while (isActive && !isstopped()) {
+                                        if (app.storage.loadsettings().wifionly && !isonwifi()) {
+                                            throw wifirequiredexception()
+                                        }
+                                        val pos = queueidx.getAndIncrement()
+                                        if (pos >= worklist.size) break
+                                        val ci = worklist[pos]
+                                        val chunk = chunks[ci]
+                                        val dest = when {
+                                            chunk.uncompressedLength <= buffer.size -> buffer
+                                            chunk.uncompressedLength <= 4 * 1024 * 1024 -> {
+                                                buffer = ByteArray(chunk.uncompressedLength)
+                                                buffer
+                                            }
+                                            else -> ByteArray(chunk.uncompressedLength)
+                                        }
+                                        val written = downloadchunkretry(
+                                            cdn,
+                                            depotid,
+                                            chunk,
+                                            fastservers,
+                                            servers,
+                                            failcounts,
+                                            serveridx,
+                                            dest,
+                                            depotkey
+                                        )
+                                        if (written <= 0 || written > dest.size || chunk.offset + written.toLong() > totalsize) {
+                                            throw IllegalStateException("Corrupted chunk length")
+                                        }
+                                        val bb = ByteBuffer.wrap(dest, 0, written)
+                                        var filepos = chunk.offset
+                                        while (bb.hasRemaining()) {
+                                            val n = channel.write(bb, filepos)
+                                            filepos += n.toLong()
+                                        }
+                                        donebytes.addAndGet(written.toLong())
+                                        synchronized(bitlock) {
+                                            completed.set(ci)
+                                        }
                                     }
                                 }
                             }
+                            workers.awaitAll()
                         }
-                        workers.awaitAll()
+                    } finally {
+                        speedjob.cancel()
+                        if (!cancelled.get()) {
+                            val snap = synchronized(bitlock) { completed.clone() as BitSet }
+                            runCatching { channel.force(false) }
+                            savebitset(stfile, manifestgid, chunks.size, donebytes.get(), totalsize, snap)
+                        }
                     }
+                    if (isstopped()) throw CancellationException()
+                    if (completed.cardinality() < chunks.size || raf.length() < totalsize) {
+                        throw IllegalStateException("Incomplete archive download")
+                    }
+                    channel.force(true)
                 } finally {
-                    speedjob.cancel()
-                    if (!cancelled.get()) {
-                        synchronized(bitlock) {
-                            savebitset(stfile, manifestgid, chunks.size, donebytes.get(), totalsize, completed)
-                        }
-                    }
+                    raf.close()
                 }
-                if (cancelled.get()) throw CancellationException()
-                if (completed.cardinality() < chunks.size || raf.length() < totalsize) {
-                    throw IllegalStateException("Incomplete archive download")
-                }
-                channel.force(true)
-            } finally {
-                raf.close()
-                releasewakelock()
-            }
 
-            if (cancelled.get()) throw CancellationException()
-            notifyprogress("Verifying game archive...", 100, true, force = true)
-            if (!verifyfilesha(part, asarentry.fileHash) || !gamefiles.verifyfile(part)) {
-                part.delete()
-                stfile.delete()
-                throw IllegalStateException("Game archive verification failed")
+                if (isstopped()) throw CancellationException()
+                notifyprogress("Verifying game archive...", 100, true, force = true)
+                val shaok = verifyfilesha(part, asarentry.fileHash)
+                if (isstopped()) throw CancellationException()
+                if (!shaok || !gamefiles.verifyfile(part)) {
+                    part.delete()
+                    stfile.delete()
+                    throw IllegalStateException("Game archive verification failed")
+                }
+            } finally {
+                releasewakelock()
             }
 
             val target = gamefiles.asarfile(this)
@@ -803,6 +965,13 @@ class depotservice : Service() {
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        } finally {
+            if (dispatchref != null && origmaxreq > 0 && origmaxhost > 0) {
+                runCatching {
+                    dispatchref.maxRequests = origmaxreq
+                    dispatchref.maxRequestsPerHost = origmaxhost
+                }
+            }
         }
     }
 
@@ -836,22 +1005,29 @@ class depotservice : Service() {
         chunk: ChunkData,
         fastservers: List<Server>,
         allservers: List<Server>,
+        failcounts: ConcurrentHashMap<String, AtomicInteger>,
         serveridx: AtomicInteger,
         dest: ByteArray,
         depotkey: ByteArray
     ): Int {
         var lasterr: Exception? = null
         for (attempt in 0 until 6) {
-            val pool = if (attempt < 3) fastservers else allservers
+            val basepool = if (attempt < 3) fastservers else allservers
+            val healthy = basepool.filter { (failcounts[it.host.orEmpty()]?.get() ?: 0) < 4 }
+            val pool = if (healthy.isNotEmpty()) healthy else allservers
             val srv = pool[(serveridx.getAndIncrement() and 0x7FFFFFFF) % pool.size]
+            val hostkey = srv.host.orEmpty()
             try {
-                return withTimeout(20000) {
+                val res = withTimeout(20000) {
                     cdn.downloadDepotChunkFuture(depotid, chunk, srv, dest, depotkey).await()
                 }
+                failcounts[hostkey]?.set(0)
+                return res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 lasterr = e
+                failcounts.computeIfAbsent(hostkey) { AtomicInteger(0) }.incrementAndGet()
                 delay(250L * (attempt + 1))
             }
         }
@@ -889,6 +1065,7 @@ class depotservice : Service() {
         existing: File,
         oldmanifestfile: File,
         part: File,
+        totalsize: Long,
         newchunks: List<ChunkData>,
         completed: BitSet
     ) {
@@ -904,13 +1081,16 @@ class depotservice : Service() {
             }
             val md = MessageDigest.getInstance("SHA-1")
             var buf = ByteArray(2 * 1024 * 1024)
+            var copiedbytes = 0L
+            var lastemit = 0L
             RandomAccessFile(existing, "r").use { src ->
                 RandomAccessFile(part, "rw").use { dst ->
+                    if (dst.length() < totalsize) dst.setLength(totalsize)
                     val schan = src.channel
                     val dchan = dst.channel
                     val srclen = src.length()
                     for (i in newchunks.indices) {
-                        if (cancelled.get()) break
+                        if (isstopped()) break
                         val nc = newchunks[i]
                         val nid = nc.chunkID ?: continue
                         val match = oldmap[chunkkey(nid)] ?: continue
@@ -938,8 +1118,24 @@ class depotservice : Service() {
                         }
                         if (!wbb.hasRemaining()) {
                             completed.set(i)
+                            copiedbytes += len.toLong()
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastemit >= 500L) {
+                                lastemit = now
+                                val pct = if (totalsize > 0L) ((copiedbytes * 100L) / totalsize).toInt().coerceIn(0, 100) else 0
+                                downloadhub.update {
+                                    it.copy(
+                                        phase = dlphase.preparing,
+                                        bytesdone = copiedbytes,
+                                        bytestotal = totalsize,
+                                        speedbps = 0L
+                                    )
+                                }
+                                notifyprogress("Reusing unchanged files ($pct%)...", pct, false)
+                            }
                         }
                     }
+                    runCatching { dchan.force(false) }
                 }
             }
         } catch (t: Throwable) {

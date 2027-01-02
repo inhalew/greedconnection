@@ -1,5 +1,6 @@
 package com.greedconnection
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -11,19 +12,23 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -50,16 +55,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
-import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -102,7 +109,7 @@ fun cleanfield(
         interactionSource = interactions,
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp),
+            .heightIn(min = 52.dp),
         decorationBox = { inner ->
             OutlinedTextFieldDefaults.DecorationBox(
                 value = value,
@@ -146,9 +153,13 @@ fun segmentedtabs(
         border = BorderStroke(outlinewidth, MaterialTheme.colorScheme.outline),
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .heightIn(min = 42.dp)
     ) {
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
             items.forEachIndexed { index, title ->
                 val active = index == selected
                 Box(
@@ -161,12 +172,14 @@ fun segmentedtabs(
                             else MaterialTheme.colorScheme.surface
                         )
                         .clickable { onselect(index) }
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
                 ) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.labelLarge,
                         color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (index < items.lastIndex) {
@@ -184,23 +197,37 @@ fun segmentedtabs(
 
 @Composable
 fun qrview(url: String, modifier: Modifier = Modifier) {
-    val state by produceState<Pair<Boolean, BitMatrix?>>(initialValue = false to null, key1 = url) {
+    val state by produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, key1 = url) {
         value = false to null
-        val encoded = withContext(Dispatchers.Default) {
+        val bmp = withContext(Dispatchers.Default) {
             runCatching {
-                QRCodeWriter().encode(
+                val matrix = QRCodeWriter().encode(
                     url,
                     BarcodeFormat.QR_CODE,
                     0,
                     0,
                     mapOf(EncodeHintType.MARGIN to 0)
                 )
+                val cols = matrix.width
+                val rows = matrix.height
+                val pixels = IntArray(cols * rows)
+                val ink = 0xFF14131A.toInt()
+                val paper = 0xFFFFFFFF.toInt()
+                var idx = 0
+                for (y in 0 until rows) {
+                    for (x in 0 until cols) {
+                        pixels[idx++] = if (matrix[x, y]) ink else paper
+                    }
+                }
+                val raw = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888)
+                raw.setPixels(pixels, 0, cols, 0, 0, cols, rows)
+                raw.asImageBitmap()
             }.getOrNull()
         }
-        value = true to encoded
+        value = true to bmp
     }
     val done = state.first
-    val matrix = state.second
+    val bitmap = state.second
     if (!done) {
         Box(contentAlignment = Alignment.Center, modifier = modifier) {
             CircularProgressIndicator(
@@ -211,7 +238,7 @@ fun qrview(url: String, modifier: Modifier = Modifier) {
         }
         return
     }
-    if (matrix == null) {
+    if (bitmap == null) {
         Box(contentAlignment = Alignment.Center, modifier = modifier) {
             Icon(
                 imageVector = Icons.Outlined.ErrorOutline,
@@ -222,24 +249,13 @@ fun qrview(url: String, modifier: Modifier = Modifier) {
         }
         return
     }
-    Canvas(modifier = modifier) {
-        val cols = matrix.width
-        val rows = matrix.height
-        val cellw = size.width / cols
-        val cellh = size.height / rows
-        val ink = Color(0xFF14131A)
-        for (y in 0 until rows) {
-            for (x in 0 until cols) {
-                if (matrix[x, y]) {
-                    drawRect(
-                        color = ink,
-                        topLeft = Offset(x * cellw, y * cellh),
-                        size = Size(cellw + 0.5f, cellh + 0.5f)
-                    )
-                }
-            }
-        }
-    }
+    Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        filterQuality = FilterQuality.None,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -253,12 +269,12 @@ fun langbutton(
         shape = RoundedCornerShape(controlradius),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.height(34.dp)
+        modifier = modifier.heightIn(min = 36.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 10.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             Icon(
                 imageVector = Icons.Outlined.Language,
@@ -269,7 +285,8 @@ fun langbutton(
             Text(
                 text = current.code,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
         }
     }
@@ -302,6 +319,8 @@ fun langmenuoverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .displayCutoutPadding()
+                .navigationBarsPadding()
                 .padding(top = topoffset.dp, end = 16.dp)
         ) {
             AnimatedVisibility(
@@ -342,7 +361,8 @@ fun langmenuoverlay(
                     shape = RoundedCornerShape(14.dp),
                     color = menucolor,
                     border = BorderStroke(cardborderwidth, MaterialTheme.colorScheme.outlineVariant),
-                    shadowElevation = 10.dp,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 3.dp,
                     modifier = Modifier.width(160.dp)
                 ) {
                     Column(

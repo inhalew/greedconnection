@@ -85,14 +85,19 @@ class asarreader(file: File) : Closeable {
                 val size = child.optLong("size", -1L)
                 if (offset < 0L || size < 0L || offset > maxdata || size > maxdata - offset) continue
                 entries[full] = asarentry(offset, size)
-                lowermap[full.lowercase(Locale.ROOT)] = full
+                val lower = full.lowercase(Locale.ROOT)
+                if (lower != full) lowermap[lower] = full
             }
         }
     }
 
     fun normalize(raw: String): String {
         val noquery = raw.substringBefore('?').substringBefore('#')
-        val decoded = runCatching { URLDecoder.decode(noquery.replace("+", "%2B"), "UTF-8") }.getOrDefault(noquery)
+        val decoded = if (noquery.indexOf('%') >= 0) {
+            runCatching { URLDecoder.decode(noquery.replace("+", "%2B"), "UTF-8") }.getOrDefault(noquery)
+        } else {
+            noquery
+        }
         if (decoded.indexOf('\u0000') >= 0) return ""
         var clean = decoded.replace('\\', '/')
         while (clean.startsWith("/")) clean = clean.substring(1)
@@ -108,30 +113,35 @@ class asarreader(file: File) : Closeable {
         return parts.joinToString("/")
     }
 
-    fun lookup(path: String): asarentry? {
-        val key = normalize(path)
+    fun lookupnormalized(key: String): asarentry? {
         if (key.isEmpty()) return null
         entries[key]?.let { return it }
         val folded = lowermap[key.lowercase(Locale.ROOT)] ?: return null
         return entries[folded]
     }
 
-    fun exists(path: String): Boolean {
-        return lookup(path) != null
-    }
+    fun lookup(path: String): asarentry? = lookupnormalized(normalize(path))
 
-    fun readbytes(path: String): ByteArray? {
-        val entry = lookup(path) ?: return null
+    fun existsnormalized(key: String): Boolean = lookupnormalized(key) != null
+
+    fun exists(path: String): Boolean = lookup(path) != null
+
+    fun readbytesnormalized(key: String): ByteArray? {
+        val entry = lookupnormalized(key) ?: return null
         if (entry.size < 0L || entry.size > 32L * 1024L * 1024L) return null
         val out = ByteArray(entry.size.toInt())
         readfully(baseoffset + entry.offset, out)
         return out
     }
 
-    fun readtext(path: String): String? {
-        val bytes = readbytes(path) ?: return null
+    fun readbytes(path: String): ByteArray? = readbytesnormalized(normalize(path))
+
+    fun readtextnormalized(key: String): String? {
+        val bytes = readbytesnormalized(key) ?: return null
         return String(bytes, Charsets.UTF_8)
     }
+
+    fun readtext(path: String): String? = readtextnormalized(normalize(path))
 
     fun openstream(entry: asarentry, start: Long, length: Long): InputStream {
         return channelstream(channel, baseoffset + entry.offset + start, length)

@@ -2,6 +2,7 @@ package com.greedconnection
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.ComponentCallbacks2
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -35,7 +36,9 @@ import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -119,8 +122,16 @@ class GameActivity : ComponentActivity() {
         scope.launch {
             val savedir = gamefiles.savedir(applicationContext, activesteamid)
             val reader = withContext(Dispatchers.IO) {
-                withTimeoutOrNull(6000L) { app.steam.syncclouddown(savedir) }
-                runCatching { asarreader(gamefiles.asarfile(applicationContext)) }.getOrNull()
+                coroutineScope {
+                    val cloudjob = async {
+                        withTimeoutOrNull(6000L) { app.steam.syncclouddown(savedir) }
+                    }
+                    val readerjob = async {
+                        runCatching { asarreader(gamefiles.asarfile(applicationContext)) }.getOrNull()
+                    }
+                    cloudjob.await()
+                    readerjob.await()
+                }
             }
             if (isFinishing || isDestroyed) {
                 reader?.close()
@@ -160,9 +171,10 @@ class GameActivity : ComponentActivity() {
             reader = reader,
             savedir = savedir,
             steam = steam,
-            onquit = { runOnUiThread { finish() } },
+            onquit = { runOnUiThread { if (!isFinishing && !isDestroyed) finish() } },
             onachievement = { name ->
                 runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
                     val label = steam.state.value.achievements
                         .firstOrNull { it.title.equals(name, ignoreCase = true) }?.title ?: name
                     Toast.makeText(applicationContext, "Steam · $label", Toast.LENGTH_SHORT).show()
@@ -170,7 +182,9 @@ class GameActivity : ComponentActivity() {
             },
             onhaptic = {
                 runOnUiThread {
-                    root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (!isDestroyed) {
+                        rootcontainer?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    }
                 }
             }
         )
@@ -203,7 +217,7 @@ class GameActivity : ComponentActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                cacheMode = WebSettings.LOAD_NO_CACHE
+                cacheMode = WebSettings.LOAD_DEFAULT
                 userAgentString = "$userAgentString Electron/38.4.0"
             }
             addJavascriptInterface(bridge, "greednative")
@@ -245,7 +259,8 @@ class GameActivity : ComponentActivity() {
                         view.destroy()
                     }
                     if (!isFinishing) {
-                        Toast.makeText(applicationContext, "Game renderer stopped", Toast.LENGTH_SHORT).show()
+                        val msg = if (detail.didCrash()) "Game renderer crashed" else "Game renderer closed due to low memory"
+                        Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                         finish()
                     }
                     return true
@@ -379,29 +394,52 @@ class GameActivity : ComponentActivity() {
         if (hasFocus) applyimmersive()
     }
 
-    private fun stopaudio() {
-        if (audiostopped) return
-        audiostopped = true
-        webview?.let { wv ->
-            wv.evaluateJavascript("window.greedstopaudio&&window.greedstopaudio()", null)
+    private fun stopaudio(teardown: Boolean) {
+        val wv = webview ?: return
+        if (!audiostopped) {
+            audiostopped = true
+            wv.evaluateJavascript("window.greedstopaudio&&window.greedstopaudio()") {
+                if (teardown && !isDestroyed) {
+                    runCatching {
+                        wv.onPause()
+                        wv.pauseTimers()
+                        wv.stopLoading()
+                        wv.loadUrl("about:blank")
+                    }
+                }
+            }
+        }
+        if (teardown) {
             wv.onPause()
+            wv.pauseTimers()
             wv.stopLoading()
             wv.loadUrl("about:blank")
         }
     }
 
     override fun finish() {
-        stopaudio()
+        stopaudio(teardown = false)
         super.finish()
     }
 
     override fun onPause() {
         super.onPause()
         if (isFinishing) {
-            stopaudio()
+            stopaudio(teardown = false)
         } else {
             webview?.evaluateJavascript("window.greedpauseaudio&&window.greedpauseaudio(true)", null)
             webview?.onPause()
+            webview?.pauseTimers()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (playingactive && !isFinishing) {
+            val app = application as App
+            if (app.storage.haspendingcloud()) {
+                app.steam.synccloudup(gamefiles.savedir(applicationContext, activesteamid), immediate = true)
+            }
         }
     }
 
@@ -415,6 +453,16 @@ class GameActivity : ComponentActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            webview?.clearCache(false)
+        }
+    }
+
     override fun onDestroy() {
         clearactivedialog()
         clearcustomview()
@@ -424,7 +472,7 @@ class GameActivity : ComponentActivity() {
             app.steam.setplaying(false)
             app.steam.synccloudup(gamefiles.savedir(applicationContext, activesteamid), immediate = true)
         }
-        stopaudio()
+        stopaudio(teardown = true)
         webview?.let { wv ->
             rootcontainer?.removeView(wv)
             wv.clearHistory()

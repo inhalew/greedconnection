@@ -3,6 +3,7 @@ package com.greedconnection
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,14 +32,28 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         val app = application as App
+        val initpref = app.storage.loadsettings().theme
+        val sysdark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val initdark = when (initpref) {
+            themepref.dark -> true
+            themepref.light -> false
+            themepref.system -> sysdark
+        }
+        val initstyle = if (initdark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = initstyle, navigationBarStyle = initstyle)
+        super.onCreate(savedInstanceState)
         setContent {
             appmain(
                 activity = this,
@@ -81,8 +95,7 @@ private fun appmain(
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(storage.loadsettings()) }
     var langmenuopen by rememberSaveable { mutableStateOf(false) }
-    val steam by bridge.state.collectAsState()
-    val download by downloadhub.state.collectAsState()
+    val steam by bridge.state.collectAsStateWithLifecycle()
     var notifsgranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -93,7 +106,7 @@ private fun appmain(
         )
     }
     var pendingdownload by rememberSaveable { mutableStateOf(false) }
-    var notifasked by rememberSaveable { mutableStateOf(false) }
+    var notifasked by remember { mutableStateOf(storage.loadnotifasked()) }
     var launching by remember { mutableStateOf(false) }
     var snackmessage by remember { mutableStateOf<String?>(null) }
     val lifecycleowner = LocalLifecycleOwner.current
@@ -128,6 +141,7 @@ private fun appmain(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         notifasked = true
+        storage.savenotifasked(true)
         notifsgranted = granted
         storage.savenotifs(granted)
         settings = settings.copy(notifsenabled = granted)
@@ -160,7 +174,6 @@ private fun appmain(
                     settings = settings,
                     text = text,
                     steam = steam,
-                    download = download,
                     notifsgranted = notifsgranted,
                     onopenlang = { langmenuopen = !langmenuopen },
                     onchangetheme = { picked ->
